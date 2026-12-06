@@ -8,7 +8,7 @@
   --accent: #3b5bdb;
   --accent-text: #ffffff;
   --accent-soft: #e8ecfb;
-  --ok: #2b8a3e;
+  --ok: #27803a;
   --warn: #c77c02;
   --warn-soft: #fff6e0;
   --err: #c92a2a;
@@ -27,7 +27,9 @@
     --text-soft: #9a9a96;
     --accent: #7b93f0;
     --accent-text: #111;
-    --accent-soft: #2a3150;
+    --accent-soft: #232a45;
+    --ok: #51cf66;
+    --err: #ff8787;
     --warn-soft: #3a2f12;
     --err-soft: #3d1f1f;
   }
@@ -96,7 +98,9 @@ button:disabled { cursor: default; opacity: 0.55; }
   padding: 0 10px;
   visibility: hidden;
 }
-.thread:hover .thread-delete { visibility: visible; }
+/* Also when the conversation has keyboard focus, so it can be deleted without a mouse. */
+.thread:hover .thread-delete,
+.thread:focus-within .thread-delete { visibility: visible; }
 
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topbar {
@@ -207,7 +211,8 @@ button:disabled { cursor: default; opacity: 0.55; }
 .approval-actions { display: flex; gap: 8px; margin-top: 10px; }
 
 .usage { font-size: 12px; color: var(--text-soft); text-align: right; }
-.thinking { color: var(--text-soft); font-size: 13px; animation: pulse 1.4s infinite; }
+/* Pulses gently: even at its faintest the text keeps enough contrast to read. */
+.thinking { font-size: 13px; animation: working 1.4s infinite; }
 .error-box { border: 1px solid var(--err); background: var(--err-soft); border-radius: 8px; padding: 8px 12px; }
 .error-banner {
   margin: 0 24px 8px;
@@ -295,6 +300,10 @@ select.control { appearance: auto; }
 .login p { color: var(--text-soft); margin: 0 0 4px; }
 
 @keyframes pulse { 50% { opacity: 0.45; } }
+@keyframes working { 50% { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) {
+  .thinking, .tool-card.running .tool-dot { animation: none; }
+}
 
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; }
@@ -321,8 +330,9 @@ select.control { appearance: auto; }
 .icon-btn { border: 0; background: none; font-size: 22px; color: var(--text-soft); }
 .muted { color: var(--text-soft); }
 .small { font-size: 12.5px; }
-.ok { color: var(--ok); }
-.err { color: var(--err); }
+/* Status lines. Only paragraphs: a tool card's "ok" state must not turn its whole text green. */
+p.ok { color: var(--ok); }
+p.err { color: var(--err); }
 .account { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
 .account-head { display: flex; align-items: center; gap: 10px; }
 .account-name { flex: 1; font-weight: 550; }

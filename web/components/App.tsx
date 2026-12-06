@@ -1,55 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  api,
-  Item,
-  ProviderInfo,
-  Recipe,
-  RunEvent,
-  runEvents,
-  setToken,
-  Thread,
-  ThreadOptions,
-  Unauthorized,
-} from "@/lib/api";
+import { api, Item, ProviderInfo, Recipe, runEvents, setToken, Thread, ThreadOptions, Unauthorized } from "@/lib/api";
+import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
 import { ChatControls } from "./Controls";
 import { Conversation } from "./Messages";
-
-function applyEvent(items: Item[], e: RunEvent): Item[] {
-  const next = items.slice();
-  const last = next[next.length - 1];
-  switch (e.type) {
-    case "run_started":
-      if (e.text) next.push({ kind: "user", text: e.text });
-      return next;
-    case "text":
-      if (last?.kind === "assistant") next[next.length - 1] = { ...last, text: (last.text || "") + (e.delta || "") };
-      else next.push({ kind: "assistant", text: e.delta || "" });
-      return next;
-    case "tool_call":
-    case "tool_result":
-    case "error":
-    case "notice":
-      next.push({ ...e, kind: e.type } as Item);
-      return next;
-    case "approval_request":
-      next.push({ kind: "approval", approval_id: e.approval_id, tool: e.tool, reason: e.reason, args: e.args });
-      return next;
-    case "approval_resolved":
-      return next.map((i) =>
-        i.kind === "approval" && i.approval_id === e.approval_id ? { ...i, resolved: true, approved: e.approved } : i,
-      );
-    case "done":
-      if (e.usage && (Object.keys(e.usage).length || e.model)) {
-        next.push({ kind: "usage", status: e.status, model: e.model, ...e.usage });
-      }
-      return next;
-    default:
-      return items;
-  }
-}
 
 function Login({ onDone }: { onDone: () => void }) {
   const [value, setValue] = useState("");
@@ -66,7 +22,15 @@ function Login({ onDone }: { onDone: () => void }) {
         <p>Enter the access token (BRAIN_TOKEN) to open your brain.</p>
         {/* A fixed username lets password managers (e.g. KeePassXC-Browser) match and fill the token. */}
         <input type="text" name="username" autoComplete="username" value="ai-brain" readOnly hidden />
-        <input type="password" name="password" autoComplete="current-password" autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder="Token" />
+        <input
+          type="password"
+          name="password"
+          autoComplete="current-password"
+          autoFocus
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder="Token"
+        />
         <button className="btn primary" type="submit">
           Open
         </button>
@@ -77,7 +41,9 @@ function Login({ onDone }: { onDone: () => void }) {
 
 function ToolBadges({ recipe }: { recipe?: Recipe }) {
   if (!recipe) return null;
-  const tools = Object.entries(recipe.tools).filter(([, on]) => on).map(([name]) => name);
+  const tools = Object.entries(recipe.tools)
+    .filter(([, on]) => on)
+    .map(([name]) => name);
   return (
     <span className="badges">
       {tools.map((t) => (
@@ -91,6 +57,7 @@ function ToolBadges({ recipe }: { recipe?: Recipe }) {
 
 export default function App() {
   const [authNeeded, setAuthNeeded] = useState(false);
+  const [ready, setReady] = useState(false); // signed in, and the conversation in the link is picked up
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [options, setOptions] = useState<ThreadOptions | null>(null);
@@ -103,6 +70,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
   const streamAbort = useRef<AbortController | null>(null);
+  const justCreated = useRef<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
   const fail = useCallback((e: unknown) => {
@@ -120,6 +88,7 @@ export default function App() {
       await refreshThreads();
       const t = new URLSearchParams(window.location.search).get("t");
       if (t) setCurrent(t);
+      setReady(true);
     } catch (e) {
       fail(e);
     }
@@ -153,6 +122,7 @@ export default function App() {
 
   // Load the selected conversation (and attach to it if it is still answering).
   useEffect(() => {
+    if (!ready) return; // until then the address still holds the conversation to open
     streamAbort.current?.abort();
     setRunId(null);
     const url = new URL(window.location.href);
@@ -163,6 +133,12 @@ export default function App() {
       setItems([]);
       return;
     }
+    if (justCreated.current === current) {
+      // send() made this conversation a moment ago and follows its first answer itself. Loading it
+      // here as well could show parts of that answer twice.
+      justCreated.current = null;
+      return;
+    }
     api
       .thread(current)
       .then((t) => {
@@ -171,7 +147,7 @@ export default function App() {
         if (t.active_run) follow(t.active_run);
       })
       .catch(fail);
-  }, [current, follow, fail]);
+  }, [ready, current, follow, fail]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
@@ -184,7 +160,10 @@ export default function App() {
     try {
       let tid = current;
       if (!tid) {
-        tid = (await api.newThread(newRecipe, options ?? undefined)).id;
+        const created = await api.newThread(newRecipe, options ?? undefined);
+        tid = created.id;
+        justCreated.current = tid;
+        setOptions(created.options);
         setItems([]);
         streamAbort.current?.abort();
         setCurrent(tid);
@@ -244,7 +223,8 @@ export default function App() {
               <button className="thread-title" onClick={() => setCurrent(t.id)} title={t.title}>
                 {t.title}
                 <span className="thread-meta">
-                  {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} · {new Date(t.updated).toLocaleDateString()}
+                  {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
+                  {new Date(t.updated).toLocaleDateString()}
                 </span>
               </button>
               <button
@@ -293,11 +273,7 @@ export default function App() {
               <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
             </div>
           )}
-          <Conversation
-            items={items}
-            running={!!runId}
-            onDecide={(id, ok) => api.decide(id, ok).catch(fail)}
-          />
+          <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
           {runId && <div className="thinking">Working…</div>}
           <div ref={bottom} />
         </section>
@@ -313,19 +289,19 @@ export default function App() {
 
         <footer className="composer">
           <div className="composer-box">
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
-            rows={Math.min(8, Math.max(2, draft.split("\n").length))}
-          />
-          <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
+              rows={Math.min(8, Math.max(2, draft.split("\n").length))}
+            />
+            <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
           </div>
           {runId ? (
             <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>

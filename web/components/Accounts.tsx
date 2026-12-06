@@ -74,7 +74,10 @@ export function AccountsDialog({ onClose, onChanged }: { onClose: () => void; on
   const polling = useRef<Record<string, boolean>>({});
 
   const refresh = useCallback(() => {
-    api.accounts().then(setAccounts).catch((e) => setError(String(e.message ?? e)));
+    api
+      .accounts()
+      .then(setAccounts)
+      .catch((e) => setError(String(e.message ?? e)));
   }, []);
   useEffect(refresh, [refresh]);
 
@@ -162,7 +165,10 @@ export function AccountsDialog({ onClose, onChanged }: { onClose: () => void; on
                 </div>
                 {a.installed &&
                   (active ? (
-                    <button className="btn" onClick={() => api.cancelLogin(login.id).then((l) => setLogins((p) => ({ ...p, [a.kind]: l })))}>
+                    <button
+                      className="btn"
+                      onClick={() => api.cancelLogin(login.id).then((l) => setLogins((p) => ({ ...p, [a.kind]: l })))}
+                    >
                       Cancel
                     </button>
                   ) : a.signed_in ? (

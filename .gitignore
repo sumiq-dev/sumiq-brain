@@ -2,6 +2,8 @@
 # below, so a vault created anywhere in the repo (data/, my-brain/, ...) can't be committed.
 /*
 !/.gitignore
+!/.github/
+!/.trivyignore
 !/.dockerignore
 !/.env.example
 !/Dockerfile

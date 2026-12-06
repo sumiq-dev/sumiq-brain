@@ -174,7 +174,8 @@ class Accounts:
             login.status, login.message = "done", "Signed in."
         else:
             login.status = "failed"
-            hint = next((l for l in reversed(login.output) if "error" in l.lower() or "invalid" in l.lower()), "")
+            hint = next((line for line in reversed(login.output)
+                         if "error" in line.lower() or "invalid" in line.lower()), "")
             login.message = hint or "Sign-in didn't complete. Start again if needed."
 
     @staticmethod

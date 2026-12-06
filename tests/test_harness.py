@@ -81,6 +81,31 @@ def test_store(tmp_path):
     assert s.items(t["id"]) == [] and s.thread(t["id"]) is None
 
 
+def test_store_serves_many_threads_at_once(tmp_path):
+    """The web UI reads while runs write: every thread must get whole, correct rows."""
+    s = Store(tmp_path / "h.db")
+    ids = [s.create_thread("standard", f"chat {n}")["id"] for n in range(8)]
+    errors = []
+
+    def work(tid):
+        try:
+            for n in range(60):
+                s.add_items(tid, [("user", {"text": f"{tid} {n}"})])
+                assert s.thread(tid)["id"] == tid
+                assert {t["id"] for t in s.threads()} == set(ids)
+                assert all(i["text"].startswith(tid) for i in s.items(tid))
+        except Exception as e:  # collected: an exception in a thread wouldn't fail the test by itself
+            errors.append(e)
+
+    workers = [threading.Thread(target=work, args=(tid,)) for tid in ids]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert errors == []
+    assert all(len(s.items(tid)) == 60 for tid in ids)
+
+
 # --------------------------------------------------------------------------- toolbox
 
 def test_brain_tools_always_available(vault, tmp_path):
