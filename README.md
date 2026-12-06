@@ -129,6 +129,11 @@ In the web UI, the controls under the message box change the current conversatio
 - **Thinking:** the model's effort level.
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus Web, Files and Shell toggles.
 
+**Brain** (next to **Chat**, top left) draws the brain as a map: the folders around the root, every
+note under its folder, and the links between notes. Hover a dot for its summary, click it to read the
+note and follow its links, search to find notes, and drag or scroll to move and zoom. The same notes are
+listed next to the map.
+
 Switching models within a provider keeps the conversation. Switching providers passes the earlier
 messages to the new model as context.
 
@@ -190,5 +195,5 @@ The end-to-end tests build the web UI and start the real harness with it (`web/e
 run with `.venv/bin/python` when that exists). Only the models are stand-ins: a scripted
 OpenAI-compatible server, and fake `claude` and `codex` CLIs for the sign-in and subscription flows.
 No real account or API key is used, and nothing leaves the machine. They cover signing in with the
-token, chatting, conversations, models and access, tools and approvals, the subscription accounts and
-accessibility.
+token, chatting, conversations, models and access, tools and approvals, the subscription accounts,
+the brain map and accessibility.

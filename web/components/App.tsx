@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Item, ProviderInfo, Recipe, runEvents, setToken, Thread, ThreadOptions, Unauthorized } from "@/lib/api";
 import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
+import { BrainGraph } from "./BrainGraph";
 import { ChatControls } from "./Controls";
 import { Conversation } from "./Messages";
 
@@ -69,6 +70,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
+  const [view, setView] = useState<"chat" | "brain">("chat");
   const streamAbort = useRef<AbortController | null>(null);
   const justCreated = useRef<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -86,8 +88,10 @@ export default function App() {
       setAuthNeeded(false);
       api.providers().then(setProviders).catch(fail);
       await refreshThreads();
-      const t = new URLSearchParams(window.location.search).get("t");
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get("t");
       if (t) setCurrent(t);
+      if (params.get("view") === "brain") setView("brain");
       setReady(true);
     } catch (e) {
       fail(e);
@@ -153,6 +157,15 @@ export default function App() {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [items]);
 
+  // The address says which view is open, so a reload comes back to it.
+  useEffect(() => {
+    if (!ready) return;
+    const url = new URL(window.location.href);
+    if (view === "brain") url.searchParams.set("view", "brain");
+    else url.searchParams.delete("view");
+    window.history.replaceState(null, "", url);
+  }, [ready, view]);
+
   const send = async () => {
     const text = draft.trim();
     if (!text || runId) return;
@@ -205,6 +218,22 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">AI Brain</div>
+        <nav className="views" aria-label="Views">
+          <button
+            className={view === "chat" ? "active" : ""}
+            aria-current={view === "chat"}
+            onClick={() => setView("chat")}
+          >
+            Chat
+          </button>
+          <button
+            className={view === "brain" ? "active" : ""}
+            aria-current={view === "brain"}
+            onClick={() => setView("brain")}
+          >
+            Brain
+          </button>
+        </nav>
         <div className="new-chat">
           <select value={newRecipe} onChange={(e) => setNewRecipe(e.target.value)} aria-label="Agent recipe">
             {recipes.map((r) => (
@@ -213,14 +242,27 @@ export default function App() {
               </option>
             ))}
           </select>
-          <button className="btn primary" onClick={() => setCurrent(null)}>
+          <button
+            className="btn primary"
+            onClick={() => {
+              setCurrent(null);
+              setView("chat");
+            }}
+          >
             New chat
           </button>
         </div>
         <nav className="threads">
           {threads.map((t) => (
             <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
-              <button className="thread-title" onClick={() => setCurrent(t.id)} title={t.title}>
+              <button
+                className="thread-title"
+                onClick={() => {
+                  setCurrent(t.id);
+                  setView("chat");
+                }}
+                title={t.title}
+              >
                 {t.title}
                 <span className="thread-meta">
                   {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
@@ -260,59 +302,78 @@ export default function App() {
       )}
 
       <main className="main">
-        <header className="topbar">
-          <span className="title">{thread?.title || "New chat"}</span>
-          <span className="recipe-name">{recipe?.name}</span>
-          <ToolBadges recipe={recipe} />
-        </header>
+        {view === "brain" ? (
+          <>
+            <header className="topbar">
+              <span className="title">Brain</span>
+            </header>
+            {error && (
+              <div className="error-banner" role="alert">
+                {error}
+                <button onClick={() => setError(null)} aria-label="Dismiss">
+                  ×
+                </button>
+              </div>
+            )}
+            <BrainGraph onFail={fail} />
+          </>
+        ) : (
+          <>
+            <header className="topbar">
+              <span className="title">{thread?.title || "New chat"}</span>
+              <span className="recipe-name">{recipe?.name}</span>
+              <ToolBadges recipe={recipe} />
+            </header>
 
-        <section className="conversation">
-          {items.length === 0 && !runId && (
-            <div className="empty">
-              <h2>{recipe?.name || "Standard"}</h2>
-              <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
-            </div>
-          )}
-          <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
-          {runId && <div className="thinking">Working…</div>}
-          <div ref={bottom} />
-        </section>
+            <section className="conversation">
+              {items.length === 0 && !runId && (
+                <div className="empty">
+                  <h2>{recipe?.name || "Standard"}</h2>
+                  <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
+                </div>
+              )}
+              <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
+              {runId && <div className="thinking">Working…</div>}
+              <div ref={bottom} />
+            </section>
 
-        {error && (
-          <div className="error-banner" role="alert">
-            {error}
-            <button onClick={() => setError(null)} aria-label="Dismiss">
-              ×
-            </button>
-          </div>
+            {error && (
+              <div className="error-banner" role="alert">
+                {error}
+                <button onClick={() => setError(null)} aria-label="Dismiss">
+                  ×
+                </button>
+              </div>
+            )}
+
+            <footer className="composer">
+              <div className="composer-box">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                  placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
+                  rows={Math.min(8, Math.max(2, draft.split("\n").length))}
+                />
+                <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
+              </div>
+              {runId ? (
+                <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>
+                  Stop
+                </button>
+              ) : (
+                <button className="btn primary" onClick={send} disabled={!draft.trim()}>
+                  Send
+                </button>
+              )}
+            </footer>
+          </>
         )}
-
-        <footer className="composer">
-          <div className="composer-box">
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
-              rows={Math.min(8, Math.max(2, draft.split("\n").length))}
-            />
-            <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
-          </div>
-          {runId ? (
-            <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>
-              Stop
-            </button>
-          ) : (
-            <button className="btn primary" onClick={send} disabled={!draft.trim()}>
-              Send
-            </button>
-          )}
-        </footer>
       </main>
     </div>
   );

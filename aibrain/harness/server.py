@@ -14,6 +14,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .. import graph
+from ..vault import VaultError
 from . import options
 from .accounts import AccountError
 from .runtime import Runtime
@@ -122,6 +124,18 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     @app.post("/api/accounts/{kind}/logout", dependencies=api)
     def logout(kind: str):
         return account_call(runtime.accounts.logout, kind)
+
+    # The brain itself, read-only, for the graph view
+    @app.get("/api/graph", dependencies=api)
+    def brain_graph():
+        return graph.build_graph(runtime.vault)
+
+    @app.get("/api/notes/{path:path}", dependencies=api)
+    def note(path: str):
+        try:
+            return graph.read_note(runtime.vault, path)
+        except VaultError as e:
+            raise HTTPException(404, str(e))
 
     @app.get("/api/threads", dependencies=api)
     def threads():

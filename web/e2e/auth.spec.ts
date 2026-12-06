@@ -47,7 +47,14 @@ test("a token that stops working leads back to the sign-in screen", async ({ pag
 
 test("the API refuses requests without the token; only the health check is open", async ({ request }) => {
   expect((await request.get("/api/health")).status()).toBe(200);
-  for (const path of ["/api/threads", "/api/recipes", "/api/providers", "/api/accounts", "/api/approvals"]) {
+  for (const path of [
+    "/api/threads",
+    "/api/recipes",
+    "/api/providers",
+    "/api/accounts",
+    "/api/approvals",
+    "/api/graph",
+  ]) {
     expect((await request.get(path)).status(), path).toBe(401);
     expect((await request.get(path, { headers: { Authorization: "Bearer wrong" } })).status(), path).toBe(401);
     expect((await request.get(path, { headers: { Authorization: `Bearer ${TOKEN}` } })).status(), path).toBe(200);
