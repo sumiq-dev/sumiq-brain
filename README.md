@@ -9,7 +9,7 @@ Design: [docs/DESIGN.md](docs/DESIGN.md)
 ## Run it with Docker (anywhere)
 
 ```bash
-git clone git@github.com:AK6601/ai_brain.git && cd ai_brain
+git clone git@github.com:sumiq-dev/sumiq-brain.git && cd sumiq-brain
 cp .env.example .env                 # set BRAIN_TOKEN (openssl rand -hex 32), PUID/PGID (id -u / id -g)
 mkdir -p data                        # create it yourself so it's owned by you, not root
 docker compose up -d
@@ -160,8 +160,35 @@ brain refresh ~/my-brain                       # regenerate indexes after editin
 Every write is atomic (rolled back on error), logged to `.brain/log/` and committed to the vault's git
 repository under the agent's name.
 
-## Tests
+## Tests and checks
+
+CI (`.github/workflows/ci.yml`) runs all of this on every pull request, on every push to `main`, and
+the security scans again every morning. The same commands work locally.
+
+Backend (Python 3.11+):
 
 ```bash
-.venv/bin/pip install -e ".[dev]" && .venv/bin/pytest
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/ruff check .        # lint
+.venv/bin/pytest              # tests
 ```
+
+Web UI (Node 24, in `web/`):
+
+```bash
+npm ci
+npm run lint                  # ESLint
+npm run format:check          # Prettier (npm run format fixes)
+npm run typecheck             # tsc, including the tests
+npm test                      # unit tests (Vitest)
+npm run build                 # production build into web/out
+npm run test:e2e              # end-to-end tests (Playwright); first time: npx playwright install chromium
+npm run audit                 # npm audit
+```
+
+The end-to-end tests build the web UI and start the real harness with it (`web/e2e/stack/server.py`,
+run with `.venv/bin/python` when that exists). Only the models are stand-ins: a scripted
+OpenAI-compatible server, and fake `claude` and `codex` CLIs for the sign-in and subscription flows.
+No real account or API key is used, and nothing leaves the machine. They cover signing in with the
+token, chatting, conversations, models and access, tools and approvals, the subscription accounts and
+accessibility.

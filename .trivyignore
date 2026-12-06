@@ -1,0 +1,4 @@
+# The Dockerfile has no USER line on purpose: the entrypoint starts as root only to give the "brain"
+# user the host's UID/GID (so mounted files stay editable on the host), then drops privileges for good
+# with setpriv. The CI image job checks that the server really runs unprivileged.
+DS-0002

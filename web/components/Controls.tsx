@@ -52,9 +52,7 @@ function ModelPicker({
             ))}
           </optgroup>
         ))}
-      {!providers.some((p) => p.name === options.provider) && (
-        <option value={value}>{options.provider}</option>
-      )}
+      {!providers.some((p) => p.name === options.provider) && <option value={value}>{options.provider}</option>}
     </select>
   );
 }
@@ -111,7 +109,12 @@ function AccessMenu({
           <div className="panel-title">Access</div>
           {ACCESS.map((a) => (
             <label key={a.id} className="panel-row">
-              <input type="radio" name="access" checked={options.access === a.id} onChange={() => onChange({ access: a.id })} />
+              <input
+                type="radio"
+                name="access"
+                checked={options.access === a.id}
+                onChange={() => onChange({ access: a.id })}
+              />
               <span>
                 {a.label}
                 <small>{a.hint}</small>

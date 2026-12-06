@@ -142,6 +142,23 @@ export const api = {
     request<{ ok: boolean }>(`/api/approvals/${approvalId}`, { method: "POST", body: JSON.stringify({ approved }) }),
 };
 
+/** Complete server-sent events in `buffer`, and the unfinished remainder to keep for the next chunk. */
+export function parseSse(buffer: string): { events: RunEvent[]; rest: string } {
+  const events: RunEvent[] = [];
+  let cut: number;
+  while ((cut = buffer.indexOf("\n\n")) >= 0) {
+    const block = buffer.slice(0, cut);
+    buffer = buffer.slice(cut + 2);
+    const data = block
+      .split("\n")
+      .filter((l) => l.startsWith("data: "))
+      .map((l) => l.slice(6))
+      .join("\n");
+    if (data) events.push(JSON.parse(data) as RunEvent);
+  }
+  return { events, rest: buffer };
+}
+
 /** Follow a run's events from `after`, reconnecting on network hiccups, until it is done. */
 export async function* runEvents(runId: string, signal: AbortSignal): AsyncGenerator<RunEvent> {
   let after = 0;
@@ -164,13 +181,9 @@ export async function* runEvents(runId: string, signal: AbortSignal): AsyncGener
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        let cut: number;
-        while ((cut = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, cut);
-          buffer = buffer.slice(cut + 2);
-          const data = block.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
-          if (!data) continue;
-          const event = JSON.parse(data) as RunEvent;
+        const parsed = parseSse(buffer);
+        buffer = parsed.rest;
+        for (const event of parsed.events) {
           after = event.seq + 1;
           yield event;
           if (event.type === "done") return;

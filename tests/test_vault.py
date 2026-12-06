@@ -1,6 +1,5 @@
 import pytest
 
-from aibrain import markdown as md
 from aibrain.vault import Vault, VaultError
 
 from conftest import git_log

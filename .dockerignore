@@ -10,3 +10,6 @@ docs
 web/node_modules
 web/.next
 web/out
+web/e2e/.stack
+web/playwright-report
+web/test-results

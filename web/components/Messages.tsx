@@ -4,14 +4,7 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Item } from "@/lib/api";
-
-// [[note-name]] and [[path|Alias]] become chips; the brain browser will make them clickable.
-function withNoteLinks(text: string): string {
-  return text.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g, (_m, target: string, alias?: string) => {
-    const label = (alias || target).trim().replace(/[[\]]/g, "");
-    return `[${label}](#note:${encodeURIComponent(target.trim())})`;
-  });
-}
+import { argSummary, tokens, withNoteLinks } from "@/lib/format";
 
 export function Markdown({ text }: { text: string }) {
   return (
@@ -21,7 +14,11 @@ export function Markdown({ text }: { text: string }) {
         components={{
           a({ href, children }) {
             if (href?.startsWith("#note:")) {
-              return <span className="note-chip" title={decodeURIComponent(href.slice(6))}>{children}</span>;
+              return (
+                <span className="note-chip" title={decodeURIComponent(href.slice(6))}>
+                  {children}
+                </span>
+              );
             }
             return (
               <a href={href} target="_blank" rel="noopener noreferrer">
@@ -61,14 +58,6 @@ const TOOL_LABELS: Record<string, string> = {
   WebSearch: "Search web",
   WebFetch: "Fetch page",
 };
-
-function argSummary(args: Record<string, unknown> = {}): string {
-  for (const key of ["command", "path", "name", "query", "url", "pattern", "file", "source"]) {
-    if (typeof args[key] === "string" && args[key]) return String(args[key]);
-  }
-  const first = Object.values(args).find((v) => typeof v === "string");
-  return typeof first === "string" ? first : "";
-}
 
 export function ToolCard({ call, result, running }: { call: Item; result?: Item; running: boolean }) {
   const [open, setOpen] = useState(false);
@@ -119,10 +108,6 @@ export function ApprovalCard({ item, onDecide }: { item: Item; onDecide: (approv
       )}
     </div>
   );
-}
-
-function tokens(n = 0): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
 export function UsageLine({ item }: { item: Item }) {

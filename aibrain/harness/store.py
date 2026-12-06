@@ -53,7 +53,8 @@ class Store:
         return self.thread(tid)
 
     def thread(self, tid: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+        with self._lock:  # one connection for every thread: reads take turns too
+            row = self._db.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
         if row is None:
             return None
         t = dict(row)
@@ -61,8 +62,9 @@ class Store:
         return t
 
     def threads(self) -> list[dict]:
-        rows = self._db.execute(
-            "SELECT id, title, recipe, created, updated, saved_to_brain FROM threads ORDER BY updated DESC").fetchall()
+        with self._lock:
+            rows = self._db.execute("SELECT id, title, recipe, created, updated, saved_to_brain FROM threads "
+                                    "ORDER BY updated DESC").fetchall()
         return [dict(r) for r in rows]
 
     def update_thread(self, tid: str, **fields) -> None:
@@ -89,6 +91,7 @@ class Store:
             self._db.execute("UPDATE threads SET updated = ? WHERE id = ?", (now, tid))
 
     def items(self, tid: str) -> list[dict]:
-        rows = self._db.execute("SELECT seq, kind, data, created FROM items WHERE thread_id = ? ORDER BY seq",
-                                (tid,)).fetchall()
+        with self._lock:
+            rows = self._db.execute("SELECT seq, kind, data, created FROM items WHERE thread_id = ? ORDER BY seq",
+                                    (tid,)).fetchall()
         return [{"seq": r["seq"], "kind": r["kind"], "created": r["created"], **json.loads(r["data"])} for r in rows]
