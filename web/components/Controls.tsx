@@ -165,23 +165,38 @@ export function ChatControls({
   const efforts = model?.efforts ?? provider?.efforts ?? [];
   return (
     <div className="controls">
-      <ModelPicker providers={providers} options={options} onChange={onChange} />
+      <div className="field">
+        <span className="bracket" aria-hidden>
+          Model
+        </span>
+        <ModelPicker providers={providers} options={options} onChange={onChange} />
+      </div>
       {efforts.length > 0 && (
-        <select
-          className="control"
-          aria-label="Thinking"
-          value={options.effort ?? ""}
-          onChange={(e) => onChange({ effort: e.target.value || null })}
-        >
-          <option value="">Thinking: default</option>
-          {efforts.map((e) => (
-            <option key={e} value={e}>
-              Thinking: {EFFORT_LABELS[e] ?? e}
-            </option>
-          ))}
-        </select>
+        <div className="field">
+          <span className="bracket" aria-hidden>
+            Thinking
+          </span>
+          <select
+            className="control"
+            aria-label="Thinking"
+            value={options.effort ?? ""}
+            onChange={(e) => onChange({ effort: e.target.value || null })}
+          >
+            <option value="">Thinking: default</option>
+            {efforts.map((e) => (
+              <option key={e} value={e}>
+                Thinking: {EFFORT_LABELS[e] ?? e}
+              </option>
+            ))}
+          </select>
+        </div>
       )}
-      <AccessMenu options={options} recipe={recipe} onChange={onChange} />
+      <div className="field">
+        <span className="bracket" aria-hidden>
+          Access
+        </span>
+        <AccessMenu options={options} recipe={recipe} onChange={onChange} />
+      </div>
     </div>
   );
 }

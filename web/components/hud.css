@@ -1,0 +1,198 @@
+/* The Brain map: the map is the scene, everything else is readouts at the margins (see globals.css
+   for the design's tokens and rules). */
+.hud {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: clip;
+  background: var(--paper);
+  color: var(--ink);
+  font: 500 11px/1.5 var(--font-readout);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  user-select: none;
+}
+/* :where keeps this reset weaker than every component class below. */
+:where(.hud) button { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; text-align: left; }
+
+/* scene: a canvas, a line overlay, and one element per folder or note moved onto its point */
+/* isolate: the points' own stacking order stays inside the scene, under the readouts and the note */
+.hud-scene { position: absolute; inset: 0; cursor: grab; touch-action: none; overflow: hidden; isolation: isolate; z-index: 0; }
+.hud-scene:active { cursor: grabbing; }
+.hud-scene::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, color-mix(in srgb, var(--ink) 20%, transparent) 0.9px, transparent 1.5px) 0 0 / 6px 6px;
+  -webkit-mask-image: radial-gradient(60% 60% at 50% 50%, #000, transparent);
+  mask-image: radial-gradient(60% 60% at 50% 50%, #000, transparent);
+  opacity: 0.4;
+  pointer-events: none;
+}
+.hud-scene canvas, .hud-lines { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.hud-leader { fill: none; stroke: var(--ink); stroke-opacity: 0.55; stroke-width: 1; }
+:where(.hud) .hud-node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  visibility: hidden; /* until the first frame has placed it */
+  cursor: pointer;
+  font: 500 10px/1 var(--font-readout);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.hud-node::before { content: ""; position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; }
+/* Far points are fainter. Names keep their full strength, so they stay readable. */
+.hud-node .mark { opacity: var(--depth, 1); position: absolute; left: -2px; top: -2px; width: 4px; height: 4px; background: transparent; transition: background-color 150ms; }
+[data-gl="false"] .hud-node.note .mark { background: var(--ink-2); }
+.hud-node.note.lit .mark { background: var(--ink); left: -3px; top: -3px; width: 6px; height: 6px; }
+.hud-node.folder .mark { left: -4px; top: -4px; width: 8px; height: 8px; background: var(--paper); border: 1px solid var(--ink-2); }
+.hud-node.root .mark { left: -5px; top: -5px; width: 10px; height: 10px; background: var(--ink); }
+.hud-node.folder.lit .mark { border-color: var(--ink); }
+.hud-node.folder.dim .mark, .hud-node.root.dim .mark { opacity: 0.4; }
+.hud-node.selected .mark { left: -4px; top: -4px; width: 8px; height: 8px; background: var(--shu); border: 0; opacity: 1; }
+.hud-node.selected { z-index: 3; }
+.hud-node.lit { z-index: 2; }
+.hud-node .label { position: absolute; left: 12px; top: -5px; white-space: nowrap; pointer-events: none; text-shadow: 0 0 6px var(--paper), 0 0 2px var(--paper); }
+.hud-node.folder .label, .hud-node.root .label { font-size: 11px; }
+.hud-node.root .label { left: 0; top: -22px; transform: translateX(-50%); }
+.hud-node.lit { color: var(--ink); }
+.hud-node.lit .mark { opacity: 1; }
+.hud-node.dim { color: var(--ink-4); }
+
+/* chrome */
+.hud-layer { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.hud-layer > * { pointer-events: none; }
+.hud-layer button, .hud-layer input, .hud-layer a, .hud-note { pointer-events: auto; }
+.hud-grid { position: absolute; left: var(--margin-x); right: var(--margin-x); display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--gutter); }
+.hud-top { top: 32px; align-items: start; }
+.hud-bottom { bottom: 24px; align-items: end; color: var(--ink-3); }
+.hud-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hud-bracket { color: var(--ink-4); margin-bottom: 10px; white-space: nowrap; }
+.hud-bracket::before { content: "[ "; }
+.hud-bracket::after { content: " ]"; }
+.hud-item { color: var(--ink-3); transition: color 150ms; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 0; }
+.hud-item:hover { color: var(--ink-2); }
+.hud-item.is-active { color: var(--ink); }
+.hud-item .n { color: var(--ink-4); margin-left: auto; padding-left: 12px; }
+.hud-item.marked::before { content: "\25AA\00A0"; content: "\25AA\00A0" / ""; color: transparent; }
+.hud-item.marked.is-active::before { color: var(--shu); }
+.hud-mark { width: 18px; height: 18px; margin-bottom: 14px; display: block; }
+.hud-tagline { color: var(--ink-3); }
+.hud-btn { position: absolute; top: 32px; right: var(--margin-x); padding: 8px 14px !important; border: 1px dashed var(--stroke-dashed) !important; transition: border-color 150ms; }
+.hud-btn:hover { border-color: var(--stroke-hover) !important; }
+.hud-btn-text { padding: 0 4px !important; color: var(--ink-2) !important; transition: color 150ms; white-space: nowrap; }
+.hud-btn-text:hover { color: var(--ink) !important; }
+.hud-field { width: 100%; background: color-mix(in srgb, var(--ink) 4%, transparent); border: 1px solid var(--stroke); color: var(--ink); font: inherit; letter-spacing: inherit; text-transform: uppercase; padding: 6px 10px; }
+.hud-field::placeholder { color: var(--ink-4); }
+.hud-field:focus { outline: none; border-color: color-mix(in srgb, var(--ink) 75%, transparent); }
+.hud-hint { color: var(--ink-4); margin-top: 6px; }
+.hud-tag { display: inline-block; padding: 4px 10px !important; border: 1px solid var(--stroke) !important; color: var(--ink-2) !important; transition: border-color 150ms; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+button.hud-tag:hover { border-color: var(--stroke-hover) !important; }
+.hud-status::before { content: "\25AA\00A0"; content: "\25AA\00A0" / ""; color: var(--moss); }
+.hud-status.warn::before { color: var(--shu); }
+.hud-tools { display: flex; gap: 14px; }
+
+.hud-pager { position: absolute; left: var(--margin-x); top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; }
+.hud-pager button { width: 3px; height: clamp(32px, 5vh, 56px); background: color-mix(in srgb, var(--ink) 25%, transparent); pointer-events: auto; }
+.hud-pager button.on { background: var(--ink); }
+.hud-pager button::after { content: ""; position: absolute; }
+
+/* the one display element of the screen */
+.hud-display { font: 200 56px/0.9 var(--font-display); letter-spacing: -0.02em; text-transform: uppercase; color: var(--ink); }
+.hud-vault { position: absolute; left: var(--margin-x); bottom: 72px; display: flex; flex-direction: column; gap: 12px; }
+.hud-callout { position: absolute; left: var(--margin-x); bottom: 72px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-width: min(30rem, 34vw); }
+.hud-callout .hud-display { font-size: clamp(32px, 4vw, 56px); text-wrap: balance; }
+.hud-callout .tags { display: flex; gap: 6px; }
+.hud-summary { font: 300 16px/1.5 var(--font-body); letter-spacing: -0.01em; text-transform: none; color: var(--ink-2); max-width: 26rem; margin: 2px 0 4px; }
+
+/* reading a note: the right-hand columns, over a veil */
+.hud-veil { position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--paper) 10%, transparent), color-mix(in srgb, var(--paper) 55%, transparent) 45%, color-mix(in srgb, var(--paper) 92%, transparent) 62%); animation: hud-in 1200ms cubic-bezier(0, 0, 0.2, 1) both; }
+.hud-note { position: absolute; top: 0; bottom: 0; right: var(--margin-x); width: calc((100% - 2 * var(--margin-x) - 11 * var(--gutter)) * 5 / 12 + 4 * var(--gutter)); overflow-y: auto; scrollbar-width: none; padding: 20vh 0 16vh; display: flex; flex-direction: column; gap: 40px; user-select: text; }
+.hud-note::-webkit-scrollbar { display: none; }
+.hud-note > * { animation: hud-rise 1400ms var(--ease-expo) both; }
+.hud-note > *:nth-child(2) { animation-delay: 66ms; }
+.hud-note > *:nth-child(3) { animation-delay: 132ms; }
+.hud-note > *:nth-child(4) { animation-delay: 198ms; }
+.hud-note > *:nth-child(5) { animation-delay: 264ms; }
+.hud-note h2 { font: 200 28px/1 var(--font-display); letter-spacing: -0.03em; text-transform: none; margin: 20px 0; color: var(--ink); }
+.hud-facts { display: grid; grid-template-columns: 7rem 1fr; row-gap: 4px; margin: 0; }
+.hud-facts dt { color: var(--ink-3); }
+.hud-facts dt::after { content: ":"; }
+.hud-facts dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.hud-tagrow { display: flex; flex-wrap: wrap; gap: 10px; }
+.hud-body { font: 300 16px/1.5 var(--font-body); letter-spacing: -0.01em; text-transform: none; color: var(--ink-2); max-width: 30rem; }
+.hud-body .markdown > h1:first-child { display: none; }
+.hud-body h1, .hud-body h2, .hud-body h3 { font: 500 11px/1.5 var(--font-readout); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); margin: 28px 0 8px; }
+.hud-body strong { font-weight: 400; color: var(--ink); }
+
+@media (max-width: 1000px) {
+  .hud-tagline, .hud-coords { display: none; }
+  .hud-note { width: min(34rem, calc(100% - 2 * var(--margin-x))); }
+}
+
+/* phones: the map, a row of navigation and search above it, the name of what is selected below */
+@media (max-width: 767px) {
+  .hud-top { top: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 10px; }
+  .hud-top > nav { grid-column: 1 / -1 !important; flex-direction: row; align-items: center; gap: 14px; min-height: 44px; }
+  .hud-top > nav .hud-bracket { display: none; }
+  .hud-top > nav .hud-item { min-height: 44px; align-items: center; }
+  .hud-mark { margin: 0 6px 0 0; }
+  .hud-index, .hud-btn, .hud-pager, .hud-count { display: none; }
+  .hud-search { grid-column: 1 / -1 !important; }
+  .hud-search .hud-bracket { display: none; }
+  .hud-field { padding: 10px 12px; font-size: 12px; }
+  .hud-results { background: var(--paper); padding: 6px 0; }
+  .hud-results .hud-item { min-height: 36px; align-items: center; }
+  .hud-bottom { bottom: 12px; grid-template-columns: 1fr auto; align-items: center; }
+  .hud-tools { grid-column: 1 !important; gap: 18px; }
+  .hud-tools .hud-btn-text { min-height: 44px; }
+  .hud-clockbox { display: none; }
+  /* a shade behind the name and the controls, so the map can run underneath them */
+  .hud-layer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44%; background: linear-gradient(to top, color-mix(in srgb, var(--paper) 88%, transparent), color-mix(in srgb, var(--paper) 60%, transparent) 55%, transparent); }
+  .hud-vault, .hud-callout { bottom: 68px; max-width: calc(100% - 2 * var(--margin-x)); }
+  .hud-display, .hud-callout .hud-display { font-size: 34px; }
+  .hud-summary { font-size: 15px; }
+  .hud-callout .hud-btn-text, .hud-callout .hud-tag { min-height: 36px; }
+  .hud-veil { background: color-mix(in srgb, var(--paper) 94%, transparent); }
+  .hud-note { left: var(--margin-x); right: var(--margin-x); width: auto; padding: 132px 0 96px; gap: 28px; }
+}
+
+/* ways to a note without the mouse: search results, and the notes of a selected folder */
+.hud-results { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.hud-callout .hud-tagrow { max-width: 30rem; }
+
+/* the loader: a framed dark screen with a gauge and a large counter, which opens outward */
+.loader { position: absolute; inset: 0; z-index: 20; background: var(--paper); transition: opacity 500ms cubic-bezier(0, 0, 0.2, 1) 600ms; }
+.loader.open { opacity: 0; pointer-events: none; }
+.loader-frame { position: absolute; inset: 0; --fw: 47%; --fh: 34%; transition: --fw 1100ms var(--ease-expo), --fh 1100ms var(--ease-expo); }
+.loader-frame > i { position: absolute; background: var(--hairline); transition: top 1100ms var(--ease-expo), left 1100ms var(--ease-expo); }
+.loader-frame > i[data-rule="top"], .loader-frame > i[data-rule="bottom"] { left: 0; right: 0; height: 1px; }
+.loader-frame > i[data-rule="left"], .loader-frame > i[data-rule="right"] { top: 0; bottom: 0; width: 1px; }
+.loader-frame > i[data-rule="top"] { top: 33%; }
+.loader-frame > i[data-rule="bottom"] { top: 67%; }
+.loader-frame > i[data-rule="left"] { left: 26.5%; }
+.loader-frame > i[data-rule="right"] { left: 73.5%; }
+.loader-frame > b { position: absolute; width: 5px; height: 5px; margin: -2px 0 0 -2px; background: var(--ink); transition: top 1100ms var(--ease-expo), left 1100ms var(--ease-expo); }
+.loader-frame > b[data-corner^="t"] { top: 33%; }
+.loader-frame > b[data-corner^="b"] { top: 67%; }
+.loader-frame > b[data-corner$="l"] { left: 26.5%; }
+.loader-frame > b[data-corner$="r"] { left: 73.5%; }
+.loader.open .loader-frame > i[data-rule="top"], .loader.open .loader-frame > b[data-corner^="t"] { top: 0%; }
+.loader.open .loader-frame > i[data-rule="bottom"], .loader.open .loader-frame > b[data-corner^="b"] { top: 100%; }
+.loader.open .loader-frame > i[data-rule="left"], .loader.open .loader-frame > b[data-corner$="l"] { left: 0%; }
+.loader.open .loader-frame > i[data-rule="right"], .loader.open .loader-frame > b[data-corner$="r"] { left: 100%; }
+.loader-centre { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 16px; font: 200 14px/1.5 var(--font-display); letter-spacing: 0.04em; text-transform: uppercase; }
+.loader-bar {
+  width: 128px;
+  height: 13px;
+  background:
+    linear-gradient(var(--shu), var(--shu)) 0 0 / calc(var(--p) * 100%) 100% no-repeat,
+    repeating-conic-gradient(var(--shu) 0% 15%, transparent 0% 50%) 0 0 / 4px 4px;
+}
+.loader-prompt::after { content: "_"; animation: blink 1s steps(2, jump-none) infinite; }
+.loader-counter { position: absolute; left: var(--margin-x); bottom: 24px; font: 200 clamp(56px, 9vw, 96px)/0.86 var(--font-display); }
+.loader-side { position: absolute; right: var(--margin-x); top: 50%; writing-mode: vertical-rl; transform: translateY(-50%); color: var(--ink-3); }

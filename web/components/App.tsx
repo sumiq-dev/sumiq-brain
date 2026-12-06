@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Item, ProviderInfo, Recipe, runEvents, setToken, Thread, ThreadOptions, Unauthorized } from "@/lib/api";
 import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
-import { BrainGraph } from "./BrainGraph";
+import { BrainHud } from "./BrainHud";
+import { Clock } from "./Clock";
 import { ChatControls } from "./Controls";
+import { Mark } from "./Mark";
 import { Conversation } from "./Messages";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -71,6 +73,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
   const [view, setView] = useState<"chat" | "brain">("chat");
+  const [menu, setMenu] = useState(false); // phones: the list of conversations, opened from the top bar
   const streamAbort = useRef<AbortController | null>(null);
   const justCreated = useRef<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -213,85 +216,99 @@ export default function App() {
   };
 
   if (authNeeded) return <Login onDone={load} />;
+  // The brain map takes the whole screen and brings its own navigation.
+  if (view === "brain") return <BrainHud onFail={fail} onChat={() => setView("chat")} />;
 
   return (
-    <div className="app">
+    <div className={`app${menu ? " menu-open" : ""}`}>
       <aside className="sidebar">
-        <div className="brand">AI Brain</div>
-        <nav className="views" aria-label="Views">
-          <button
-            className={view === "chat" ? "active" : ""}
-            aria-current={view === "chat"}
-            onClick={() => setView("chat")}
-          >
-            Chat
-          </button>
-          <button
-            className={view === "brain" ? "active" : ""}
-            aria-current={view === "brain"}
-            onClick={() => setView("brain")}
-          >
-            Brain
-          </button>
-        </nav>
-        <div className="new-chat">
-          <select value={newRecipe} onChange={(e) => setNewRecipe(e.target.value)} aria-label="Agent recipe">
-            {recipes.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-          <button
-            className="btn primary"
-            onClick={() => {
-              setCurrent(null);
-              setView("chat");
-            }}
-          >
-            New chat
+        <div className="masthead">
+          <div className="brand">
+            <Mark />
+            <span>AI Brain</span>
+          </div>
+          <nav className="views" aria-label="Views">
+            {/* This is the chat screen: the brain map replaces it entirely (see above). */}
+            <button className="active" aria-current="page">
+              Chat
+            </button>
+            <button onClick={() => setView("brain")}>Brain</button>
+          </nav>
+          <button className="menu-toggle" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+            {menu ? "Close" : "Threads"}
           </button>
         </div>
-        <nav className="threads">
-          {threads.map((t) => (
-            <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
-              <button
-                className="thread-title"
-                onClick={() => {
-                  setCurrent(t.id);
-                  setView("chat");
-                }}
-                title={t.title}
-              >
-                {t.title}
-                <span className="thread-meta">
-                  {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
-                  {new Date(t.updated).toLocaleDateString()}
-                </span>
-              </button>
-              <button
-                className="thread-delete"
-                aria-label="Delete conversation"
-                onClick={async () => {
-                  if (!confirm(`Delete "${t.title}"?`)) return;
-                  try {
-                    await api.deleteThread(t.id);
-                    if (current === t.id) setCurrent(null);
-                    refreshThreads();
-                  } catch (e) {
-                    fail(e);
-                  }
-                }}
-              >
-                ×
-              </button>
+        <div className="drawer">
+          <div className="new-chat">
+            <button
+              className="btn primary"
+              onClick={() => {
+                setCurrent(null);
+                setMenu(false);
+              }}
+            >
+              New chat
+            </button>
+            <div className="field">
+              <span className="bracket" aria-hidden>
+                Agent
+              </span>
+              <select value={newRecipe} onChange={(e) => setNewRecipe(e.target.value)} aria-label="Agent recipe">
+                {recipes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
-        </nav>
-        <div className="sidebar-foot">
-          <button className="btn wide" onClick={() => setShowAccounts(true)}>
-            Accounts
-          </button>
+          </div>
+          <nav className="threads" aria-label="Conversations">
+            {threads.map((t) => (
+              <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
+                <button
+                  className="thread-title"
+                  onClick={() => {
+                    setCurrent(t.id);
+                    setMenu(false);
+                  }}
+                  title={t.title}
+                >
+                  {t.title}
+                  <span className="thread-meta">
+                    {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
+                    {new Date(t.updated).toLocaleDateString()}
+                  </span>
+                </button>
+                <button
+                  className="thread-delete"
+                  aria-label="Delete conversation"
+                  onClick={async () => {
+                    if (!confirm(`Delete "${t.title}"?`)) return;
+                    try {
+                      await api.deleteThread(t.id);
+                      if (current === t.id) setCurrent(null);
+                      refreshThreads();
+                    } catch (e) {
+                      fail(e);
+                    }
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </nav>
+          <div className="sidebar-foot">
+            <button
+              className="btn-text"
+              onClick={() => {
+                setShowAccounts(true);
+                setMenu(false);
+              }}
+            >
+              Accounts
+            </button>
+          </div>
         </div>
       </aside>
       {showAccounts && (
@@ -302,78 +319,70 @@ export default function App() {
       )}
 
       <main className="main">
-        {view === "brain" ? (
-          <>
-            <header className="topbar">
-              <span className="title">Brain</span>
-            </header>
-            {error && (
-              <div className="error-banner" role="alert">
-                {error}
-                <button onClick={() => setError(null)} aria-label="Dismiss">
-                  ×
-                </button>
-              </div>
-            )}
-            <BrainGraph onFail={fail} />
-          </>
-        ) : (
-          <>
-            <header className="topbar">
-              <span className="title">{thread?.title || "New chat"}</span>
-              <span className="recipe-name">{recipe?.name}</span>
-              <ToolBadges recipe={recipe} />
-            </header>
+        <header className="topbar">
+          <span className="title">{thread?.title || "New chat"}</span>
+          <span className="recipe-name">{recipe?.name}</span>
+          <ToolBadges recipe={recipe} />
+        </header>
 
-            <section className="conversation">
-              {items.length === 0 && !runId && (
-                <div className="empty">
-                  <h2>{recipe?.name || "Standard"}</h2>
-                  <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
-                </div>
-              )}
-              <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
-              {runId && <div className="thinking">Working…</div>}
-              <div ref={bottom} />
-            </section>
+        <section className="conversation">
+          {items.length === 0 && !runId && (
+            <div className="empty">
+              <h2>{recipe?.name || "Standard"}</h2>
+              <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
+            </div>
+          )}
+          <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
+          {runId && <div className="thinking">Working…</div>}
+          <div ref={bottom} />
+        </section>
 
-            {error && (
-              <div className="error-banner" role="alert">
-                {error}
-                <button onClick={() => setError(null)} aria-label="Dismiss">
-                  ×
-                </button>
-              </div>
-            )}
-
-            <footer className="composer">
-              <div className="composer-box">
-                <textarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      send();
-                    }
-                  }}
-                  placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
-                  rows={Math.min(8, Math.max(2, draft.split("\n").length))}
-                />
-                <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
-              </div>
-              {runId ? (
-                <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>
-                  Stop
-                </button>
-              ) : (
-                <button className="btn primary" onClick={send} disabled={!draft.trim()}>
-                  Send
-                </button>
-              )}
-            </footer>
-          </>
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+            <button onClick={() => setError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
         )}
+
+        <footer className="composer">
+          <div className="composer-box">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
+              rows={Math.min(8, Math.max(2, draft.split("\n").length))}
+            />
+          </div>
+          {runId ? (
+            <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>
+              Stop
+            </button>
+          ) : (
+            <button className="btn primary" onClick={send} disabled={!draft.trim()}>
+              Send
+            </button>
+          )}
+        </footer>
+
+        <aside className="rail" aria-label="Conversation settings">
+          <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
+        </aside>
+
+        <div className="readouts">
+          <span className={`status${runId ? " busy" : ""}`}>{runId ? "Answering" : "Ready"}</span>
+          <span className="count">
+            {String(threads.length).padStart(2, "0")} {threads.length === 1 ? "thread" : "threads"}
+          </span>
+          <Clock place="AI Brain" />
+        </div>
       </main>
     </div>
   );

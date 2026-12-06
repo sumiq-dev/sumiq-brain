@@ -29,7 +29,7 @@ testpaths = ["tests"]
 # Lint: real mistakes only (unused names, undefined names, syntax); the code keeps its own layout.
 [tool.ruff]
 line-length = 120
-extend-exclude = ["data", "web/node_modules", "web/e2e/.stack"]
+extend-exclude = ["data", "web/node_modules", "web/e2e/.stack", "web/e2e/.preview"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
