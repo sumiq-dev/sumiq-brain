@@ -1,6 +1,8 @@
 // Client for the harness HTTP API. The token is kept in localStorage and sent as a bearer
 // header; events are read with fetch streaming (EventSource can't send headers).
 
+import type { BrainGraph } from "./graph";
+
 export type Recipe = {
   id: string;
   name: string;
@@ -88,6 +90,8 @@ export type Login = {
   message: string;
 };
 
+export type Note = { id: string; title: string; summary: string; body: string };
+
 export class Unauthorized extends Error {}
 
 const TOKEN_KEY = "ai-brain-token";
@@ -131,6 +135,8 @@ export const api = {
   send: (id: string, text: string) =>
     request<{ run_id: string }>(`/api/threads/${id}/messages`, { method: "POST", body: JSON.stringify({ text }) }),
   cancel: (runId: string) => request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
+  graph: () => request<BrainGraph>("/api/graph"),
+  note: (path: string) => request<Note>(`/api/notes/${path.split("/").map(encodeURIComponent).join("/")}`),
   accounts: () => request<Account[]>("/api/accounts"),
   startLogin: (kind: string) => request<Login>(`/api/accounts/${kind}/login`, { method: "POST" }),
   login: (id: string) => request<Login>(`/api/accounts/logins/${id}`),
