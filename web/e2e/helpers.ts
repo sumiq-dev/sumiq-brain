@@ -21,9 +21,11 @@ export const unique = () => Math.random().toString(36).slice(2, 8);
 
 /** Opens the app already signed in. */
 export async function open(page: Page, url = "/") {
-  await page.addInitScript((token) => localStorage.setItem("ai-brain-token", token), TOKEN);
+  await page.addInitScript((token) => {
+    localStorage.setItem("ai-brain-token", token);
+    sessionStorage.setItem("ai-brain-entered", "1"); // the brain's loading screen has its own test
+  }, TOKEN);
   await page.goto(url);
-  await expect(page.getByRole("button", { name: "New chat", exact: true })).toBeVisible();
   // The controls show up once the recipes are loaded: from then on a message goes to the right agent.
   await expect(page.getByLabel("Model")).toBeVisible();
 }
@@ -156,8 +158,11 @@ export async function writeNote(page: Page, note: { path: string; title: string;
 
 export async function openBrain(page: Page) {
   await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Brain" }).click();
-  await expect(page.locator(".brain-canvas svg")).toBeVisible();
+  await expect(page.locator('.hud-scene[data-ready="true"]')).toBeVisible();
 }
 
-export const brainPanel = (page: Page) => page.getByRole("complementary", { name: "Notes" });
-export const mapNode = (page: Page, id: string) => page.locator(`.brain-node[data-node="${id}"]`);
+export const mapNode = (page: Page, id: string) => page.locator(`.hud-node[data-node="${id}"]`);
+/** The selected note or folder: its name in large type, bottom left. */
+export const callout = (page: Page) => page.locator(".hud-callout");
+/** An opened note, on the right. */
+export const noteSheet = (page: Page) => page.locator(".hud-note");

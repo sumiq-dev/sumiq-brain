@@ -31,6 +31,7 @@ export function areaSlot(area: string): number {
 
 const RING = 130; // distance between two levels of the tree
 const SPACING = 26; // room for one note on the innermost ring
+const MIN_SHARE = 0.07; // of the circle, for each top-level folder
 
 /**
  * A radial tree: the root in the middle, each level of folders one ring further out, and every folder
@@ -58,6 +59,12 @@ export function layout(graph: BrainGraph): Layout {
     leaves.set(id, Math.max(1, sum));
     return leaves.get(id)!;
   };
+  // An empty top-level folder still gets a readable slice of the circle, so their names don't pile up.
+  if (root) {
+    const share = count(root.id) * MIN_SHARE;
+    for (const top of children.get(root.id) ?? []) leaves.set(top.id, Math.max(leaves.get(top.id)!, share));
+    leaves.set(root.id, (children.get(root.id) ?? []).reduce((total, top) => total + leaves.get(top.id)!, 0) || 1);
+  }
 
   const links = new Map<string, number>();
   for (const e of graph.edges) {
@@ -68,7 +75,7 @@ export function layout(graph: BrainGraph): Layout {
 
   const placed: PlacedNode[] = [];
   if (root) {
-    const ring = Math.max(RING, (count(root.id) * SPACING) / (2 * Math.PI));
+    const ring = Math.max(RING, (leaves.get(root.id)! * SPACING) / (2 * Math.PI));
     const place = (node: GraphNode, depth: number, from: number, to: number) => {
       const angle = (from + to) / 2 - Math.PI / 2; // start at the top
       const n = links.get(node.id) ?? 0;

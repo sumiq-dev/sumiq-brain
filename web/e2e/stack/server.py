@@ -137,15 +137,15 @@ class ScriptedModel(BaseHTTPRequestHandler):
             pass  # the harness stopped listening (the run was cancelled)
 
 
-def prepare(model_url: str) -> dict[str, Path]:
+def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     """A fresh vault, settings, recipes and project folder under e2e/.stack."""
     from aibrain.scaffold import init_vault
 
     shutil.rmtree(STATE, ignore_errors=True)
-    paths = {name: STATE / name for name in ("vault", "config", "harness", "workspace", "cli")}
-    for name in ("config", "harness", "workspace", "cli"):
-        paths[name].mkdir(parents=True)
-    init_vault(paths["vault"], "e2e", git=bool(shutil.which("git")))
+    paths = {part: STATE / part for part in ("vault", "config", "harness", "workspace", "cli")}
+    for part in ("config", "harness", "workspace", "cli"):
+        paths[part].mkdir(parents=True)
+    init_vault(paths["vault"], name, git=bool(shutil.which("git")))
     (paths["workspace"] / "readme.txt").write_text("The test project.\n", encoding="utf-8")
 
     providers = {

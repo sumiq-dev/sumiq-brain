@@ -129,10 +129,16 @@ In the web UI, the controls under the message box change the current conversatio
 - **Thinking:** the model's effort level.
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus Web, Files and Shell toggles.
 
-**Brain** (next to **Chat**, top left) draws the brain as a map: the folders around the root, every
-note under its folder, and the links between notes. Hover a dot for its summary, click it to read the
-note and follow its links, search to find notes, and drag or scroll to move and zoom. The same notes are
-listed next to the map.
+**Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
+in 3D: the folders around the root, every note near its folder, and the links between notes. Click a
+point to name it and light up its links, **→ Open note** to read it and follow its links, and search to
+find notes. Drag to turn it, scroll or pinch to zoom. The index, the search results and a folder's notes
+also work from the keyboard. The first visit in a browser session opens with a short loading screen;
+with "reduce motion" set in the system, there is no loading screen and the brain stands still.
+
+On a phone the conversations open from **Threads** in the top bar.
+
+The interface follows the system's light or dark setting.
 
 Switching models within a provider keeps the conversation. Switching providers passes the earlier
 messages to the new model as context.
@@ -190,6 +196,9 @@ npm run build                 # production build into web/out
 npm run test:e2e              # end-to-end tests (Playwright); first time: npx playwright install chromium
 npm run audit                 # npm audit
 ```
+
+For design work, `.venv/bin/python web/e2e/stack/preview.py` (after `npm run build`) serves the UI at
+<http://127.0.0.1:4321> with a made-up sample brain and no token.
 
 The end-to-end tests build the web UI and start the real harness with it (`web/e2e/stack/server.py`,
 run with `.venv/bin/python` when that exists). Only the models are stand-ins: a scripted

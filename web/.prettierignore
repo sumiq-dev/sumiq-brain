@@ -8,3 +8,4 @@ test-results
 e2e/.stack
 # The stylesheet keeps its compact one-rule-per-line layout.
 *.css
+e2e/.preview
