@@ -5,7 +5,6 @@ import { api, Item, ProviderInfo, Recipe, runEvents, setToken, Thread, ThreadOpt
 import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
 import { BrainHud } from "./BrainHud";
-import { Clock } from "./Clock";
 import { ChatControls } from "./Controls";
 import { Mark } from "./Mark";
 import { Conversation } from "./Messages";
@@ -21,6 +20,7 @@ function Login({ onDone }: { onDone: () => void }) {
           onDone();
         }}
       >
+        <Mark className="login-mark" />
         <h1>AI Brain</h1>
         <p>Enter the access token (BRAIN_TOKEN) to open your brain.</p>
         {/* A fixed username lets password managers (e.g. KeePassXC-Browser) match and fill the token. */}
@@ -34,13 +34,39 @@ function Login({ onDone }: { onDone: () => void }) {
           onChange={(e) => setValue(e.target.value)}
           placeholder="Token"
         />
-        <button className="btn primary" type="submit">
+        <button className="btn primary wide" type="submit">
           Open
         </button>
       </form>
     </div>
   );
 }
+
+// Starting points for an empty chat: one click puts them in the message box.
+const SUGGESTIONS = [
+  "What do you know about me and my projects?",
+  "Summarise what changed in the brain this week",
+  "Which notes link to each other the most?",
+];
+
+const PlusIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden className="icon">
+    <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+);
+
+const SendIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden className="icon">
+    <path
+      d="M8 13V3M3.5 7.5 8 3l4.5 4.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 function ToolBadges({ recipe }: { recipe?: Recipe }) {
   if (!recipe) return null;
@@ -241,17 +267,18 @@ export default function App() {
         <div className="drawer">
           <div className="new-chat">
             <button
-              className="btn primary"
+              className="btn primary new-chat-btn"
               onClick={() => {
                 setCurrent(null);
                 setMenu(false);
               }}
             >
+              <PlusIcon />
               New chat
             </button>
             <div className="field">
-              <span className="bracket" aria-hidden>
-                Agent
+              <span className="field-label" aria-hidden>
+                Agent for new chats
               </span>
               <select value={newRecipe} onChange={(e) => setNewRecipe(e.target.value)} aria-label="Agent recipe">
                 {recipes.map((r) => (
@@ -300,12 +327,13 @@ export default function App() {
           </nav>
           <div className="sidebar-foot">
             <button
-              className="btn-text"
+              className="btn-text accounts-btn"
               onClick={() => {
                 setShowAccounts(true);
                 setMenu(false);
               }}
             >
+              <span className={`dot${providers.some((p) => p.available) ? " on" : ""}`} aria-hidden />
               Accounts
             </button>
           </div>
@@ -328,8 +356,16 @@ export default function App() {
         <section className="conversation">
           {items.length === 0 && !runId && (
             <div className="empty">
+              <Mark className="empty-mark" />
               <h2>{recipe?.name || "Standard"}</h2>
               <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
+              <div className="suggestions">
+                {SUGGESTIONS.map((s) => (
+                  <button key={s} className="suggestion" onClick={() => setDraft(s)}>
+                    {s}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
@@ -360,29 +396,23 @@ export default function App() {
               placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
               rows={Math.min(8, Math.max(2, draft.split("\n").length))}
             />
+            <div className="composer-bar">
+              <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
+              {runId ? (
+                <button className="btn send stop" onClick={() => api.cancel(runId).catch(fail)}>
+                  <span className="stop-square" aria-hidden />
+                  Stop
+                </button>
+              ) : (
+                <button className="btn primary send" onClick={send} disabled={!draft.trim()}>
+                  Send
+                  <SendIcon />
+                </button>
+              )}
+            </div>
           </div>
-          {runId ? (
-            <button className="btn" onClick={() => api.cancel(runId).catch(fail)}>
-              Stop
-            </button>
-          ) : (
-            <button className="btn primary" onClick={send} disabled={!draft.trim()}>
-              Send
-            </button>
-          )}
+          <p className="composer-hint">Agents can make mistakes. Your notes stay as plain files in your vault.</p>
         </footer>
-
-        <aside className="rail" aria-label="Conversation settings">
-          <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
-        </aside>
-
-        <div className="readouts">
-          <span className={`status${runId ? " busy" : ""}`}>{runId ? "Answering" : "Ready"}</span>
-          <span className="count">
-            {String(threads.length).padStart(2, "0")} {threads.length === 1 ? "thread" : "threads"}
-          </span>
-          <Clock place="AI Brain" />
-        </div>
       </main>
     </div>
   );

@@ -11,5 +11,6 @@ web/node_modules
 web/.next
 web/out
 web/e2e/.stack
+web/e2e/.preview
 web/playwright-report
 web/test-results

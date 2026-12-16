@@ -166,16 +166,10 @@ export function ChatControls({
   return (
     <div className="controls">
       <div className="field">
-        <span className="bracket" aria-hidden>
-          Model
-        </span>
         <ModelPicker providers={providers} options={options} onChange={onChange} />
       </div>
       {efforts.length > 0 && (
         <div className="field">
-          <span className="bracket" aria-hidden>
-            Thinking
-          </span>
           <select
             className="control"
             aria-label="Thinking"
@@ -192,9 +186,6 @@ export function ChatControls({
         </div>
       )}
       <div className="field">
-        <span className="bracket" aria-hidden>
-          Access
-        </span>
         <AccessMenu options={options} recipe={recipe} onChange={onChange} />
       </div>
     </div>
