@@ -2,7 +2,8 @@
 
 Everything is the real thing (the `brain harness` command, its HTTP API, the toolbox, the vault and
 the built web UI) except the models: an OpenAI-compatible server in this process answers from a
-script, and `fake_claude.py` / `fake_codex.py` stand in for the vendors' CLIs. Nothing leaves the machine.
+script, and `fake_claude.py` / `fake_codex.py` stand in for the vendors' CLIs. Web searches go to a
+stand-in for SearXNG in this process. Nothing leaves the machine.
 
     python e2e/stack/server.py [--port 4180]
 
@@ -14,6 +15,11 @@ What the scripted model does is decided by the last line of the user's message:
     !markdown             answer with a table, a link and note links
     !context              report what the model was given (tools, earlier messages, notes)
     anything else         "Echo from <model>: <text>"
+
+The stand-in search service answers every query with three made-up results that name the query, except:
+
+    a query with "nothing-to-find"   no results
+    a query with "refuse-json"       HTTP 403, as SearXNG does when JSON output is switched off
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -137,6 +144,39 @@ class ScriptedModel(BaseHTTPRequestHandler):
             pass  # the harness stopped listening (the run was cancelled)
 
 
+class ScriptedSearch(BaseHTTPRequestHandler):
+    """Stands in for SearXNG's JSON search API."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        params = urllib.parse.parse_qs(url.query)
+        query = (params.get("q") or [""])[0]
+        if url.path != "/search" or params.get("format") != ["json"] or "refuse-json" in query:
+            status, body = 403, {"error": "forbidden"}
+        elif "nothing-to-find" in query:
+            status, body = 200, {"query": query, "results": []}
+        else:
+            status, body = 200, {"query": query, "results": [
+                {"title": f"Result {n} for {query}", "url": f"https://example.com/{n}",
+                 "content": f"Snippet {n} about {query}."} for n in (1, 2, 3)]}
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def serve(handler: type[BaseHTTPRequestHandler], name: str) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True, name=name).start()
+    return server
+
+
 def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     """A fresh vault, settings, recipes and project folder under e2e/.stack."""
     from aibrain.scaffold import init_vault
@@ -175,9 +215,8 @@ def main() -> int:
         print("web/out is missing: run `npm run build` first", file=sys.stderr)
         return 1
 
-    model = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel)
-    model.daemon_threads = True
-    threading.Thread(target=model.serve_forever, daemon=True, name="scripted-model").start()
+    model = serve(ScriptedModel, "scripted-model")
+    search = serve(ScriptedSearch, "scripted-search")
     paths = prepare(f"http://127.0.0.1:{model.server_port}/v1")
 
     os.environ.update({
@@ -186,6 +225,7 @@ def main() -> int:
         "BRAIN_RECIPES": str(paths["config"] / "recipes"),
         "BRAIN_WEB_DIR": str(WEB / "out"),
         "E2E_CLI_STATE": str(paths["cli"]),  # where the fake CLIs keep "signed in"
+        "BRAIN_SEARXNG_URL": f"http://127.0.0.1:{search.server_port}",
     })
     os.environ.pop("BRAIN_HARNESS_TOKEN", None)
     from aibrain.cli import main as brain
