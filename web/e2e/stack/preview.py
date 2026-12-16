@@ -104,6 +104,7 @@ def main() -> int:
         return 1
     server.STATE = server.WEB / "e2e" / ".preview"  # its own folder: the tests can run next to it
 
+    search = server.serve(server.ScriptedSearch, "scripted-search")  # web_search works in the preview too
     model = ThreadingHTTPServer(("127.0.0.1", 0), server.ScriptedModel)
     model.daemon_threads = True
     threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -113,7 +114,8 @@ def main() -> int:
     for name in ("BRAIN_TOKEN", "BRAIN_HARNESS_TOKEN"):
         os.environ.pop(name, None)
     os.environ.update({"BRAIN_HARNESS_DIR": str(paths["harness"]), "BRAIN_RECIPES": str(paths["config"] / "recipes"),
-                       "BRAIN_WEB_DIR": str(server.WEB / "out"), "E2E_CLI_STATE": str(paths["cli"])})
+                       "BRAIN_WEB_DIR": str(server.WEB / "out"), "E2E_CLI_STATE": str(paths["cli"]),
+                       "BRAIN_SEARXNG_URL": f"http://127.0.0.1:{search.server_port}"})
     from aibrain.cli import main as brain
 
     print(f"preview: http://127.0.0.1:{args.port}/?view=brain", file=sys.stderr, flush=True)

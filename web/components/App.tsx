@@ -1,13 +1,26 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Item, ProviderInfo, Recipe, runEvents, setToken, Thread, ThreadOptions, Unauthorized } from "@/lib/api";
+import {
+  api,
+  Item,
+  ProviderInfo,
+  Recipe,
+  runEvents,
+  Saved,
+  setToken,
+  Thread,
+  ThreadOptions,
+  Unauthorized,
+} from "@/lib/api";
 import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
+import { PaperclipIcon, Pending, PendingFiles } from "./Attachments";
 import { BrainHud } from "./BrainHud";
 import { ChatControls } from "./Controls";
 import { Mark } from "./Mark";
 import { Conversation } from "./Messages";
+import { SaveToBrain } from "./SaveToBrain";
 
 function Login({ onDone }: { onDone: () => void }) {
   const [value, setValue] = useState("");
@@ -41,6 +54,8 @@ function Login({ onDone }: { onDone: () => void }) {
     </div>
   );
 }
+
+const MAX_FILES = 10; // per message, as the server allows
 
 // Starting points for an empty chat: one click puts them in the message box.
 const SUGGESTIONS = [
@@ -94,8 +109,12 @@ export default function App() {
   const [current, setCurrent] = useState<string | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
+  const [saved, setSaved] = useState<Saved | null>(null); // the open conversation's place in the brain
   const [newRecipe, setNewRecipe] = useState("standard");
   const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<Pending[]>([]); // attached to the message being written
+  const [dropping, setDropping] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
   const [view, setView] = useState<"chat" | "brain">("chat");
@@ -137,8 +156,13 @@ export default function App() {
       const ctrl = new AbortController();
       streamAbort.current = ctrl;
       setRunId(rid);
+      let savedNow = false; // the agent saved the conversation at the end of this answer
       try {
         for await (const e of runEvents(rid, ctrl.signal)) {
+          if (e.type === "saved" && e.saved) {
+            savedNow = true;
+            setSaved(e.saved);
+          }
           setItems((prev) => applyEvent(prev, e));
         }
       } catch (e) {
@@ -147,6 +171,8 @@ export default function App() {
         if (streamAbort.current === ctrl) {
           setRunId(null);
           refreshThreads();
+          // What is in the brain is now a message behind.
+          if (!savedNow) setSaved((was) => (was ? { ...was, up_to_date: false } : was));
         }
       }
     },
@@ -162,6 +188,7 @@ export default function App() {
     if (current) url.searchParams.set("t", current);
     else url.searchParams.delete("t");
     window.history.replaceState(null, "", url);
+    setSaved(null);
     if (!current) {
       setItems([]);
       return;
@@ -177,6 +204,7 @@ export default function App() {
       .then((t) => {
         setItems(t.items);
         setOptions(t.options);
+        setSaved(t.saved);
         if (t.active_run) follow(t.active_run);
       })
       .catch(fail);
@@ -195,9 +223,38 @@ export default function App() {
     window.history.replaceState(null, "", url);
   }, [ready, view]);
 
+  // Files are uploaded as soon as they are attached; the message then names them by id.
+  const attach = (added: File[]) => {
+    const room = MAX_FILES - files.length;
+    if (added.length > room) setError(`A message takes at most ${MAX_FILES} files.`);
+    for (const file of added.slice(0, Math.max(0, room))) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setFiles((prev) => [...prev, { key, name: file.name, size: file.size }]);
+      const settle = (change: Partial<Pending>) =>
+        setFiles((prev) => prev.map((f) => (f.key === key ? { ...f, ...change } : f)));
+      api
+        .upload(file)
+        .then((uploaded) => settle({ file: uploaded }))
+        .catch((e) => {
+          if (e instanceof Unauthorized) fail(e);
+          else settle({ error: e instanceof Error ? e.message : String(e) });
+        });
+    }
+  };
+
+  const detach = (key: string) => {
+    const gone = files.find((f) => f.key === key);
+    if (gone?.file) api.deleteUpload(gone.file.id).catch(() => {}); // not sent: nothing keeps it
+    setFiles((prev) => prev.filter((f) => f.key !== key));
+  };
+
+  const uploading = files.some((f) => !f.file && !f.error);
+  const attached = files.filter((f) => f.file).map((f) => f.file!.id);
+  const canSend = (!!draft.trim() || attached.length > 0) && !uploading;
+
   const send = async () => {
     const text = draft.trim();
-    if (!text || runId) return;
+    if (!canSend || runId) return;
     setError(null);
     try {
       let tid = current;
@@ -211,7 +268,8 @@ export default function App() {
         setCurrent(tid);
       }
       setDraft("");
-      const { run_id } = await api.send(tid, text);
+      setFiles([]);
+      const { run_id } = await api.send(tid, text, attached);
       follow(run_id);
     } catch (e) {
       fail(e);
@@ -304,6 +362,7 @@ export default function App() {
                   <span className="thread-meta">
                     {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
                     {new Date(t.updated).toLocaleDateString()}
+                    {t.saved_to_brain && " · in the brain"}
                   </span>
                 </button>
                 <button
@@ -351,6 +410,18 @@ export default function App() {
           <span className="title">{thread?.title || "New chat"}</span>
           <span className="recipe-name">{recipe?.name}</span>
           <ToolBadges recipe={recipe} />
+          {current && items.some((i) => i.kind === "assistant") && (
+            <SaveToBrain
+              threadId={current}
+              saved={saved}
+              disabled={!!runId}
+              onChange={(next) => {
+                setSaved(next);
+                if (next?.status !== saved?.status) refreshThreads();
+              }}
+              onFail={fail}
+            />
+          )}
         </header>
 
         <section className="conversation">
@@ -383,10 +454,32 @@ export default function App() {
         )}
 
         <footer className="composer">
-          <div className="composer-box">
+          <div
+            className={`composer-box${dropping ? " dropping" : ""}`}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              setDropping(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+            }}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              setDropping(false);
+              attach([...e.dataTransfer.files]);
+            }}
+          >
+            <PendingFiles files={files} onRemove={detach} />
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                if (!e.clipboardData.files.length) return; // a pasted screenshot or copied file
+                e.preventDefault();
+                attach([...e.clipboardData.files]);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
@@ -397,6 +490,25 @@ export default function App() {
               rows={Math.min(8, Math.max(2, draft.split("\n").length))}
             />
             <div className="composer-bar">
+              <input
+                ref={filePicker}
+                type="file"
+                multiple
+                hidden
+                aria-label="Files to attach"
+                onChange={(e) => {
+                  attach([...(e.target.files || [])]);
+                  e.target.value = ""; // the same file can be picked again
+                }}
+              />
+              <button
+                className="attach-button"
+                aria-label="Attach files"
+                title="Attach files"
+                onClick={() => filePicker.current?.click()}
+              >
+                <PaperclipIcon />
+              </button>
               <ChatControls
                 providers={providers}
                 options={options}
@@ -410,7 +522,7 @@ export default function App() {
                   Stop
                 </button>
               ) : (
-                <button className="btn primary send" onClick={send} disabled={!draft.trim()}>
+                <button className="btn primary send" onClick={send} disabled={!canSend}>
                   Send
                   <SendIcon />
                 </button>

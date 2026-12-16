@@ -190,12 +190,9 @@ test("the web tool can be switched off and on", async ({ page }) => {
 test("files and shell are only offered to recipes with project folders", async ({ page }) => {
   await open(page);
   let panel = await openAccess(page);
-  for (const tool of ["Files", "Shell"]) {
-    const box = panel.getByRole("checkbox", { name: new RegExp(`^${tool}`) });
-    await expect(box).toBeDisabled();
-    await expect(box).not.toBeChecked();
-  }
-  await expect(panel.getByText("This recipe has no project folders")).toHaveCount(2);
+  // The standard agent has no project folders: there is nothing to switch, so the switches aren't shown.
+  await expect(panel.getByRole("checkbox", { name: /^Web/ })).toBeChecked();
+  await expect(panel.getByRole("checkbox", { name: /^(Files|Shell)/ })).toHaveCount(0);
   await closeAccess(page);
 
   await chooseRecipe(page, "coder");

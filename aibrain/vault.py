@@ -806,6 +806,43 @@ class Vault:
         return {"duplicate": False, "name": slug, "path": note, "extraction": meta["extraction"],
                 "chars": len(text) if text is not None else 0}
 
+    def save_conversation(self, title: str, transcript: str, name: str | None = None) -> dict:
+        """Write a chat transcript to conversations/<year>/<month>/<slug>/ with its folder note, as a
+        draft for the librarian to file. With `name`, a conversation saved before gets its new
+        transcript and becomes a draft again."""
+        if name and self.resolve_link(name):
+            note = self.resolve(name)
+            doc = self.load(note)
+            if doc.meta.get("type") != "conversation":
+                raise VaultError(f"{note} is not a conversation")
+            self._write(f"{self.parent(note)}/transcript.md", transcript)
+            doc.meta.update(status="draft", updated=today(), ingest_attempts=0, chars=len(transcript))
+            self._save(note, doc)
+            self._after_change(note)
+            return {"name": Path(note).stem, "path": note, "updated": True}
+
+        now = dt.date.today()
+        title = " ".join(title.split()) or "Conversation"
+        base = f"{now.isoformat()}-{md.slugify(title, 50)}"
+        slug, n = base, 2
+        while slug in self._names:
+            slug, n = f"{base}-{n}", n + 1
+        year, month = f"conversations/{now:%Y}", f"conversations/{now:%Y}/{now:%m}"
+        self._ensure_folder(year, f"Conversations {now:%Y}", f"Agent conversations saved in {now:%Y}, by month.")
+        self._ensure_folder(month, f"Conversations {now:%Y-%m}", f"Agent conversations saved in {now:%B %Y}.")
+        folder = f"{month}/{slug}"
+        self._write(f"{folder}/transcript.md", transcript)
+        meta = {
+            "id": new_ulid(), "type": "conversation", "title": title,
+            "summary": f"Not yet summarized: conversation \"{title[:60]}\"", "status": "draft",
+            "created": today(), "updated": today(), "author": self._actor(),
+            "extraction": "done", "chars": len(transcript), "notes": [],
+        }
+        note = f"{folder}/{slug}.md"
+        self._save(note, md.Document(meta, f"# {title}\n\nSummary pending.\n"))
+        self._after_change(note)
+        return {"name": slug, "path": note, "updated": False}
+
     # ------------------------------------------------------------------ reads
 
     def read_source(self, ref: str, start: int = 0, max_chars: int = 16000) -> dict:

@@ -46,15 +46,41 @@ export type Thread = {
   saved_to_brain: string | null;
 };
 
+/** A file attached to a message: a document whose text the model reads, an image it sees, or a file it can't read. */
+export type Attachment = {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  kind: "text" | "image" | "file";
+  chars: number;
+};
+
+/** A conversation's place in the brain: its transcript is stored, and the librarian files it into notes. */
+export type Saved = {
+  name: string;
+  path: string;
+  status: "filing" | "filed" | "waiting";
+  detail: string; // why it is waiting
+  summary: string;
+  notes: string[];
+  up_to_date: boolean; // no messages since it was saved
+};
+
+/** A web page behind a tool result: one that was read ("page") or a search result ("result"). */
+export type Source = { url: string; title?: string; kind?: "page" | "result" };
+
 export type Item = {
   kind: "user" | "assistant" | "tool_call" | "tool_result" | "error" | "usage" | "approval" | "notice";
   text?: string;
+  attachments?: Attachment[];
   id?: string;
   name?: string;
   args?: Record<string, unknown>;
   output?: string;
   is_error?: boolean;
   server?: boolean;
+  sources?: Source[];
   message?: string;
   status?: string;
   model?: string;
@@ -70,7 +96,13 @@ export type Item = {
   approved?: boolean;
 };
 
-export type RunEvent = Item & { type: string; seq: number; delta?: string; usage?: Partial<Item> };
+export type RunEvent = Item & {
+  type: string;
+  seq: number;
+  delta?: string;
+  usage?: Partial<Item>;
+  saved?: Saved; // with "saved": the agent saved the conversation into the brain
+};
 
 export type Account = {
   kind: "claude" | "codex";
@@ -123,7 +155,11 @@ export const api = {
   providers: () => request<ProviderInfo[]>("/api/providers"),
   threads: () => request<Thread[]>("/api/threads"),
   thread: (id: string) =>
-    request<Thread & { items: Item[]; active_run: string | null; options: ThreadOptions | null }>(`/api/threads/${id}`),
+    request<Thread & { items: Item[]; active_run: string | null; options: ThreadOptions | null; saved: Saved | null }>(
+      `/api/threads/${id}`,
+    ),
+  save: (id: string) => request<Saved>(`/api/threads/${id}/save`, { method: "POST" }),
+  saved: (id: string) => request<Saved | null>(`/api/threads/${id}/saved`),
   newThread: (recipe: string, options?: Partial<ThreadOptions>) =>
     request<Thread & { options: ThreadOptions }>("/api/threads", {
       method: "POST",
@@ -132,8 +168,18 @@ export const api = {
   setOptions: (id: string, options: Partial<ThreadOptions>) =>
     request<{ options: ThreadOptions }>(`/api/threads/${id}`, { method: "PATCH", body: JSON.stringify({ options }) }),
   deleteThread: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}`, { method: "DELETE" }),
-  send: (id: string, text: string) =>
-    request<{ run_id: string }>(`/api/threads/${id}/messages`, { method: "POST", body: JSON.stringify({ text }) }),
+  send: (id: string, text: string, attachments: string[] = []) =>
+    request<{ run_id: string }>(`/api/threads/${id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text, attachments }),
+    }),
+  upload: (file: File) =>
+    request<Attachment>(`/api/uploads?name=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      body: file,
+      headers: { "Content-Type": "application/octet-stream" },
+    }),
+  deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${id}`, { method: "DELETE" }),
   cancel: (runId: string) => request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   graph: () => request<BrainGraph>("/api/graph"),
   note: (path: string) => request<Note>(`/api/notes/${path.split("/").map(encodeURIComponent).join("/")}`),

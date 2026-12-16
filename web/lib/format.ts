@@ -15,6 +15,13 @@ export function argSummary(args: Record<string, unknown> = {}): string {
   return typeof first === "string" ? first : "";
 }
 
+/** A file's size the way a file manager shows it. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
 export function tokens(n = 0): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }

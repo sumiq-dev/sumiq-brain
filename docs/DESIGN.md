@@ -298,11 +298,13 @@ Gardener changes that delete or merge content go into a reviewable commit or bra
 
 Agent conversations (in the platform, or Claude Code via MCP) can be saved into the brain, so what was discussed and decided is not lost.
 
-1. When a conversation ends (or every N turns for long ones), the runtime writes a **cleaned transcript** to `conversations/<date>-<slug>/transcript.md`. It keeps user and assistant messages, collapses tool calls to one-line summaries, and redacts secrets (API keys, tokens, passwords) with pattern matching before anything is written.
+1. When the user saves a conversation, the runtime writes a **cleaned transcript** to `conversations/<year>/<month>/<date>-<slug>/transcript.md`. It keeps user and assistant messages, collapses tool calls to one-line summaries (web searches keep their results' addresses), and redacts secrets (API keys, tokens, passwords) with pattern matching before anything is written.
 2. The **librarian ingests it like a source**: it writes the folder note with a summary, then extracts decisions, facts, todos and preferences into the relevant notes, citing the conversation (`[[2026-11-01-design-ai-brain]]`).
 3. A line is added to the day's `journal/` note: what was discussed, with a link.
 
-Settings (in the platform config):
+**Implementation (harness):** saving is a button in the web UI (`POST /api/threads/<id>/save`), and the agent's `save_conversation` tool, which saves when the answer that called it is complete. The transcript is written at once (`Vault.save_conversation`, `aibrain/harness/saving.py`), and the librarian files it in a background thread. The folder note is a draft until the librarian has summarized it, so an unfiled conversation is retried by the inbox watcher like any pending source. Saving again replaces the transcript and files only what is new. Saving automatically, and the settings below, are not built yet.
+
+Planned settings (in the platform config):
 
 ```yaml
 conversations:
@@ -377,7 +379,10 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
   - **File tools:** limited to the workspaces. Symlinks can't escape, and secret files are refused.
   - **`run_command`:** runs in a workspace with secret env vars removed. Each command needs approval unless it's on the allowlist, and an allowlisted command that chains, redirects or substitutes needs approval anyway.
   - **`web_fetch`:** blocks private and loopback addresses, including after redirects.
+  - **`read_attachment`:** reads a slice of a long file attached in the conversation (see Attachments below).
   - **`web_search`:** comes from Anthropic's server tool for the Claude API, from Claude Code's built-in tool for the subscription route, and from SearXNG for all other models (local, OpenAI-compatible). Docker Compose starts a private SearXNG and points the brain at it (`BRAIN_SEARXNG_URL`); `web.searxng_url` in the settings names another one. So every model can search when Web is on.
+- **Sources:** web tools report the pages behind their results (`sources` on the `tool_result` event: pages read and search results). The toolbox's tools, Anthropic's server tools and Claude Code's built-in tools all do; Codex reports only the query. The UI lists them under the answer.
+- **Attachments:** files are uploaded first (`POST /api/uploads`, the raw file as the body) and sent with a message by id. They live with the harness data (`uploads/<id>/`), outside the brain. Text is extracted with the inbox extractors and put in front of the message (the first 40,000 characters; the rest through `read_attachment`). Images are passed as images: content blocks for the Claude and OpenAI-compatible APIs, a stream-json user message for Claude Code, `--image` for Codex. The upload folders of a conversation are import roots, so the agent can file an attachment with `add_source`.
 - **Approvals:** a risky call blocks until the user decides in the UI or terminal (15-minute timeout, then denied).
 - **Chat engines** stream one turn each and keep the provider's conversation state append-only, so prompt caching keeps working:
   - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback.
@@ -389,7 +394,7 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
     - The model list and per-model thinking levels come from `codex debug models`.
     - Codex sends text per message rather than per token. Usage is reported as session totals, so per-turn usage is computed from the differences. The same applies to Claude Code.
 - **System prompt:** frozen per thread. It contains the brain map, the agent's capabilities, the recipe instructions and the date.
-- **Storage:** threads and items (user, assistant, tool_call, tool_result, usage) in SQLite (`~/.local/share/ai-brain/harness/harness.db`), outside the vault. Saving a conversation into the brain is phase 3.
+- **Storage:** threads and items (user, assistant, tool_call, tool_result, usage) in SQLite (`~/.local/share/ai-brain/harness/harness.db`), outside the vault. A conversation enters the brain when the user saves it (§8.4).
 - **API:** threads, messages, an SSE event stream per run (replayable via `Last-Event-ID`), cancel, and approvals. It binds to 127.0.0.1 and requires `BRAIN_HARNESS_TOKEN` on any other address.
 
 ## 13. Roadmap
@@ -402,7 +407,7 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
 | 3 | Navigator with fan-out + miss log + conversation saving (§8.4) | Answers to a test set of questions land on the right notes in ≤ 6 reads |
 | 4 | Gardener | A messy vault converges: no oversized indexes, orphans or broken links |
 | 5 | Bulk import with cost estimates and resume | 10k+ file import runs unattended and survives restarts |
-| 6 | Harness: backend + terminal chat (done), web UI, saving conversations to the brain, Codex chat | Chat agents use the brain as their memory |
+| 6 | Harness: backend + terminal chat, web UI, Codex chat, web search for every model, attachments, saving conversations to the brain (all done) | Chat agents use the brain as their memory |
 
 ## 14. Decisions
 

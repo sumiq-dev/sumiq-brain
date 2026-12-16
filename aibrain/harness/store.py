@@ -67,10 +67,12 @@ class Store:
                                     "ORDER BY updated DESC").fetchall()
         return [dict(r) for r in rows]
 
-    def update_thread(self, tid: str, **fields) -> None:
+    def update_thread(self, tid: str, touch: bool = True, **fields) -> None:
+        """`touch=False` leaves `updated` alone: for bookkeeping that isn't activity in the conversation."""
         if "state" in fields:
             fields["state"] = json.dumps(fields["state"], ensure_ascii=False)
-        fields["updated"] = _now()
+        if touch:
+            fields["updated"] = _now()
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self._lock, self._db:
             self._db.execute(f"UPDATE threads SET {cols} WHERE id = ?", (*fields.values(), tid))

@@ -131,7 +131,7 @@ brain recipe-example > ~/.config/ai-brain/recipes/coder.yaml  # create a recipe
 In the web UI, the controls under the message box change the current conversation:
 - **Model:** any configured provider and model. Providers you can't use right now are greyed out with the reason.
 - **Thinking:** the model's effort level.
-- **Access:** *Read only*, *Ask before changes* or *Full auto*, plus Web, Files and Shell toggles.
+- **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
 other models (local ones through Ollama, any OpenAI-compatible server) search through a private
@@ -139,6 +139,28 @@ other models (local ones through Ollama, any OpenAI-compatible server) search th
 and only the brain can reach it. The Web toggle switches search and page reading on or off for the
 conversation. Without Docker, point `web.searxng_url` in the settings (or `BRAIN_SEARXNG_URL`) at a
 SearXNG that has `json` in its `search.formats`.
+
+**Sources.** An answer that used the web lists the pages it drew on as links under it: the pages the
+agent read, and the search results it names. (ChatGPT subscription models search on OpenAI's side and
+report only the query, so they show no sources.)
+
+**Attach files.** The paperclip in the message box, dropping files on it, or pasting attaches up to
+10 files (25 MB each) to a message. Documents (PDF, Word, PowerPoint, Excel, HTML, text, code) are read
+with the same extractors as the inbox, so every model gets their text; long ones are read in slices.
+Images (PNG, JPEG, GIF, WebP, up to 5 MB) go to the model as images, which needs a model that can see.
+Attached files stay with the conversation, outside the brain, until you ask the agent to keep one
+("file this in my brain").
+
+**Save to brain.** Once a conversation has an answer, **Save to brain** in the top bar stores it in
+`conversations/<year>/<month>/`: a cleaned transcript (what was said, one line per tool call, web
+results with their addresses, recognizable secrets such as API keys and passwords replaced by
+`[redacted]`). The librarian then files what is worth keeping (decisions, facts, todos, preferences)
+into notes that cite the conversation, and adds a line to the day's journal. The top bar shows how far
+that is and which notes it went into. After more messages, **Save new messages** brings the brain up to
+date. If no model is available for the librarian, the transcript is still saved and filing is tried
+again later (by the inbox watcher, or **File now**).
+You can also ask for it in the chat ("save this conversation to my brain"): the agent then saves it
+once its answer is complete, the same way as the button. In read-only access it can't.
 
 **Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
 in 3D: the folders around the root, every note near its folder, and the links between notes. Click a

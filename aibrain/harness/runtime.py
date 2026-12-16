@@ -11,10 +11,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..engines import EngineError
+from ..librarian import Librarian, _claim_active
 from ..settings import Settings, SettingsError
-from ..vault import Vault
-from . import options
+from ..vault import Vault, VaultError
+from . import options, saving
 from .accounts import Accounts
+from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
 from .chat import CHAT_ENGINES, TurnResult
 from .recipes import Recipe
 from .store import Store
@@ -87,7 +89,8 @@ def transcript_text(items: list[dict], limit: int = 30_000) -> str:
     lines = []
     for i in items:
         if i["kind"] == "user":
-            lines.append(f"User: {i.get('text', '')}")
+            names = ", ".join(a["name"] for a in i.get("attachments") or [])
+            lines.append(f"User: {i.get('text', '')}" + (f"\n(attached: {names})" if names else ""))
         elif i["kind"] == "assistant":
             lines.append(f"Assistant: {i.get('text', '')}")
         elif i["kind"] == "tool_call":
@@ -130,6 +133,7 @@ class Runtime:
         self.workdir = workdir
         self.searxng_url = searxng_url
         self.broker = ApprovalBroker()
+        self.attachments = Attachments(workdir / "uploads")
         commands = {}
         for p in settings.providers.values():  # a configured CLI path also applies to signing in
             if p.kind in ("claude_code", "codex") and p.options.get("command"):
@@ -137,6 +141,7 @@ class Runtime:
         self.accounts = Accounts(commands)
         self.runs: dict[str, Run] = {}
         self._active: dict[str, str] = {}  # thread id -> running run id
+        self._filing: dict[str, str] = {}  # saved conversation -> "filing", or why filing didn't finish
         self._lock = threading.Lock()
 
     def new_thread(self, recipe_id: str, opts: dict | None = None) -> dict:
@@ -165,21 +170,89 @@ class Runtime:
         self.store.update_thread(thread_id, state=state)
         return options.effective(recipe, self.settings, state["options"])
 
-    def start(self, thread_id: str, text: str) -> Run:
+    def start(self, thread_id: str, text: str, attachments: list[str] | None = None) -> Run:
+        """Answer a message, with the uploaded files (their ids) the user attached to it."""
         thread = self.store.thread(thread_id)
         if thread is None:
             raise KeyError(f"unknown thread '{thread_id}'")
         if thread["recipe"] not in self.recipes:
             raise KeyError(f"thread uses recipe '{thread['recipe']}', which no longer exists")
+        if len(attachments or []) > MAX_PER_MESSAGE:
+            raise AttachmentError(f"at most {MAX_PER_MESSAGE} files per message")
+        files = [self.attachments.get(a) for a in dict.fromkeys(attachments or [])]
         with self._lock:
             if thread_id in self._active:
                 raise RuntimeError("this conversation is still answering; wait or cancel it")
             run = Run(uuid.uuid4().hex[:12], thread_id)
             self.runs[run.id] = run
             self._active[thread_id] = run.id
-        threading.Thread(target=self._execute, args=(run, thread, text), daemon=True,
+        threading.Thread(target=self._execute, args=(run, thread, text, files), daemon=True,
                          name=f"run-{run.id}").start()
         return run
+
+    def delete_thread(self, thread_id: str) -> None:
+        """Remove a conversation and the files attached to it. What was saved into the brain stays."""
+        thread = self.store.thread(thread_id)
+        for aid in (thread or {}).get("state", {}).get("attachments", {}):
+            self.attachments.remove(aid)
+        self.store.delete_thread(thread_id)
+
+    # ------------------------------------------------------- saving into the brain
+
+    def save_thread(self, thread_id: str) -> dict:
+        """Save a conversation into the brain: its cleaned transcript now, and in the background the
+        librarian files what is worth keeping into notes. Saving again files what was said since."""
+        thread = self.store.thread(thread_id)
+        if thread is None:
+            raise KeyError(f"unknown thread '{thread_id}'")
+        if thread_id in self._active:
+            raise RuntimeError("this conversation is still answering; save it when the answer is complete")
+        items = self.store.items(thread_id)
+        if not any(i["kind"] == "assistant" for i in items):
+            raise ValueError("there is nothing to save yet")
+        recipe = self.recipes.get(thread["recipe"])
+        text = saving.transcript(thread["title"], items, recipe.name if recipe else thread["recipe"])
+        with self.vault.lock, self.vault.transaction("agent:chat", f"save conversation {thread['title']}"):
+            saved = self.vault.save_conversation(thread["title"], text, thread["saved_to_brain"])
+        state = thread["state"]
+        state["saved_seq"] = items[-1]["seq"]
+        self.store.update_thread(thread_id, touch=False, state=state, saved_to_brain=saved["name"])
+        self._filing[saved["name"]] = "filing"
+        threading.Thread(target=self._file_conversation, args=(saved["name"],), daemon=True,
+                         name=f"file-{saved['name']}").start()
+        return self.saved(self.store.thread(thread_id))
+
+    def _file_conversation(self, name: str) -> None:
+        try:
+            outcome = Librarian(self.vault, self.settings).file_source(name)
+            problem = "" if outcome.status in ("filed", "busy") else (outcome.detail or outcome.status)
+        except Exception as e:  # a failed filing never loses the transcript: it stays a draft
+            traceback.print_exc()
+            problem = f"{type(e).__name__}: {e}"
+        self._filing[name] = problem
+
+    def saved(self, thread: dict) -> dict | None:
+        """Where a conversation is in the brain and how far its filing is, or None if it isn't saved."""
+        name = thread.get("saved_to_brain")
+        if not name:
+            return None
+        try:
+            with self.vault.lock:
+                entry = self.vault.entry(self.vault.resolve(name))
+        except VaultError:
+            return None  # removed from the brain since
+        meta = entry.meta
+        if self._filing.get(name) == "filing" or _claim_active(meta):
+            status, detail = "filing", ""  # until the librarian is done, even if the summary is written
+        elif meta.get("status") != "draft":
+            status, detail = "filed", ""
+        else:  # the transcript is in the brain; the librarian hasn't filed it (yet)
+            status, detail = "waiting", self._filing.get(name, "")
+        items = self.store.items(thread["id"])
+        return {"name": name, "path": entry.path, "status": status, "detail": detail,
+                "summary": entry.summary if status == "filed" else "",
+                "notes": [str(n).strip("[]") for n in meta.get("notes") or []],
+                "up_to_date": bool(items) and thread["state"].get("saved_seq") == items[-1]["seq"]}
 
     def cancel(self, run_id: str) -> bool:
         run = self.runs.get(run_id)
@@ -188,7 +261,7 @@ class Runtime:
         run.cancel.set()
         return True
 
-    def _execute(self, run: Run, thread: dict, text: str) -> None:
+    def _execute(self, run: Run, thread: dict, text: str, files: list[dict]) -> None:
         transcript = Transcript()
 
         def emit(event: dict) -> None:
@@ -197,6 +270,7 @@ class Runtime:
 
         base = self.recipes[thread["recipe"]]
         state = thread["state"]
+        save_asked = threading.Event()  # the agent was asked to save this conversation into the brain
         result = TurnResult("error")
         notices: list[tuple[str, dict]] = []
 
@@ -204,7 +278,9 @@ class Runtime:
             notices.append(("notice", {"text": message}))
             run.emit({"type": "notice", "text": message})
 
-        run.emit({"type": "run_started", "run_id": run.id, "thread_id": thread["id"], "text": text})
+        shown = [public(f) for f in files]
+        run.emit({"type": "run_started", "run_id": run.id, "thread_id": thread["id"], "text": text,
+                  "attachments": shown})
         try:
             opts = options.effective(base, self.settings, state.get("options"))
             recipe = options.apply(base, opts)
@@ -214,7 +290,9 @@ class Runtime:
             engine_cls = CHAT_ENGINES.get(spec.provider.kind)
             if engine_cls is None:
                 raise EngineError(f"chat isn't supported yet for provider kind '{spec.provider.kind}'")
-            prompt = text
+            attached = state.setdefault("attachments", {})  # every file of this conversation, by id
+            attached.update({f["id"]: f for f in files})
+            prompt = "\n\n".join(p for p in (self.attachments.prompt(files, can_file=not read_only), text) if p)
             state.setdefault("system", build_system(recipe, self.vault, read_only))  # frozen per thread
             caps = options.capabilities(opts)
             if state.get("caps", caps) != caps:  # tell the agent when its access changed
@@ -232,10 +310,15 @@ class Runtime:
                 notice(f"Switched to {spec.provider.name}"
                        + (f" · {spec.model}" if spec.model else "") + "; earlier messages passed along as context.")
             state["provider"] = spec.provider.name
+            texts = {f["name"]: str(self.attachments.folder(f["id"]) / "extracted.md")
+                     for f in attached.values() if f["kind"] == "text"}
             toolbox = Toolbox(self.vault, recipe, f"agent:{base.id}", emit, self.broker, run.id, run.cancel,
-                              self.searxng_url, read_only=read_only, auto_approve=opts["access"] == "auto")
+                              self.searxng_url, read_only=read_only, auto_approve=opts["access"] == "auto",
+                              import_roots=[self.attachments.folder(aid) for aid in attached], attachments=texts,
+                              save_conversation=save_asked.set)
             engine = engine_cls(spec, toolbox, emit, run.cancel, self.workdir / "sessions" / thread["id"])
-            result = engine.turn(state, state["system"], prompt)
+            images = [self.attachments.image(f) for f in files if f["kind"] == "image"]
+            result = engine.turn(state, state["system"], prompt, images)
         except (EngineError, SettingsError) as e:
             emit({"type": "error", "message": str(e)})
         except Exception as e:
@@ -243,16 +326,23 @@ class Runtime:
             emit({"type": "error", "message": f"internal error: {type(e).__name__}: {e}"})
         finally:
             transcript.flush()
-            items = notices + [("user", {"text": text})] + transcript.items
+            items = notices + [("user", {"text": text, **({"attachments": shown} if shown else {})})] + transcript.items
             if result.usage or result.model:
                 items.append(("usage", {"status": result.status, "model": result.model, **result.usage}))
             self.store.add_items(thread["id"], items)
             fields = {"state": state}
             if thread["title"] == "New chat":
-                fields["title"] = " ".join(text.split())[:60] or "New chat"
+                fields["title"] = " ".join(text.split())[:60] or (shown[0]["name"][:60] if shown else "New chat")
             self.store.update_thread(thread["id"], **fields)
             with self._lock:
                 self._active.pop(thread["id"], None)
+            if save_asked.is_set():  # now that the answer is complete and stored
+                try:
+                    run.emit({"type": "saved", "saved": self.save_thread(thread["id"])})
+                except Exception as e:
+                    problem = {"message": f"the conversation could not be saved into the brain: {e}"}
+                    self.store.add_items(thread["id"], [("error", problem)])
+                    run.emit({"type": "error", **problem})
             run.emit({"type": "done", "status": result.status, "model": result.model, "usage": result.usage})
             with run.cond:
                 run.done = True
