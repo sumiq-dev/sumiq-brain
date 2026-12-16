@@ -17,6 +17,7 @@ services:
       BRAIN_WATCH: ${BRAIN_WATCH:-true}                    # librarian files new inbox documents automatically
       BRAIN_WATCH_INTERVAL: ${BRAIN_WATCH_INTERVAL:-10}    # seconds between inbox checks
       BRAIN_HARNESS: ${BRAIN_HARNESS:-true}                # web UI for chatting with agents
+      BRAIN_SEARXNG_URL: ${BRAIN_SEARXNG_URL-http://searxng:8080}  # web search for models without their own
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       # Optional credentials; use whichever providers you configured in data/config/config.yaml.
@@ -28,6 +29,21 @@ services:
       - ./data/config:/config        # platform settings (providers, agent models)
       - ./data/home:/home/brain      # CLI sign-ins and chat history survive restarts
       - ./data/workspaces:/workspaces  # project folders agents may work on (see recipes)
+
+  # Web search for every model: a private SearXNG that asks the public search engines, with no account or
+  # key. Claude and Codex models search on their own; local and OpenAI-compatible models use this one.
+  # Only the brain reaches it (no published port). A new secret key is made at every start.
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    user: searxng
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      FORCE_OWNERSHIP: "false"
+    entrypoint: ["/bin/sh", "-c", "SEARXNG_SECRET=$$(head -c 32 /dev/urandom | base64 | tr -dc a-zA-Z0-9) exec /usr/local/searxng/entrypoint.sh"]
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
 
   # Open-weight models. Start with: docker compose --profile local up -d
   ollama:

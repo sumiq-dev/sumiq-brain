@@ -26,10 +26,16 @@ def recipes_dir(settings: Settings) -> Path:
     return (settings.path.parent if settings.path else Settings.default_path().parent) / "recipes"
 
 
+def searxng_url(settings: Settings) -> str | None:
+    """Where web_search sends its queries: web.searxng_url in the settings, else $BRAIN_SEARXNG_URL
+    (Docker sets it to the bundled SearXNG)."""
+    return (settings.extras.get("web") or {}).get("searxng_url") or os.environ.get("BRAIN_SEARXNG_URL") or None
+
+
 def runtime_for(vault: Vault, settings: Settings) -> Runtime:
     data = harness_dir()
     return Runtime(vault, settings, load_recipes(recipes_dir(settings)), Store(data / "harness.db"), data,
-                   searxng_url=(settings.extras.get("web") or {}).get("searxng_url"))
+                   searxng_url=searxng_url(settings))
 
 
 def _short(args: dict, limit: int = 120) -> str:

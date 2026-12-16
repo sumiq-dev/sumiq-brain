@@ -1,0 +1,11 @@
+# SearXNG for the brain's web_search tool: a private search service that asks the public search engines
+# and needs no account or key. Only the brain container can reach it; no port is published.
+use_default_settings: true
+
+server:
+  limiter: false        # no rate limiting or bot detection: the only client is the brain
+  image_proxy: false
+  # secret_key comes from $SEARXNG_SECRET, generated at every start (see docker-compose.yml)
+
+search:
+  formats: [html, json]  # the brain reads JSON
