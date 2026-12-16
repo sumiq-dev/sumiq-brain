@@ -6,10 +6,14 @@ import {
   chooseModel,
   chooseRecipe,
   closeAccess,
-  modelPicker,
+  blockedProvider,
+  closeModels,
+  expectModel,
+  modelMenu,
   newChat,
   open,
   openAccess,
+  openModels,
   providerGroup,
   setAccess,
   thinkingPicker,
@@ -19,21 +23,25 @@ import {
   workspaceFile,
 } from "./helpers";
 
-test("the model picker lists every provider with its models and greys out what can't be used", async ({ page }) => {
+test("the model menu lists every provider with its models, and what can't be used says why", async ({ page }) => {
   await open(page);
-  await expect(modelPicker(page)).toHaveValue("scripted::scripted-1");
+  await expectModel(page, "scripted::scripted-1");
+  await openModels(page);
 
-  // Models the server reports itself, and models listed in the settings.
-  const scripted = providerGroup(page, "OpenAI-compatible · scripted");
-  await expect(scripted.locator("option")).toHaveText(["scripted · default model", "scripted-1", "scripted-2"]);
-  const second = providerGroup(page, "OpenAI-compatible · second");
-  await expect(second.locator("option")).toHaveText(["second · default model", "second-a", "second-b"]);
-  await expect(second.locator("option").nth(1)).toBeEnabled();
+  // Models the server reports itself, and models listed in the settings. The chosen one is ticked.
+  await expect(providerGroup(page, "Scripted")).toHaveText(["Default model", "scripted-1", "scripted-2"]);
+  await expect(providerGroup(page, "Scripted").nth(1)).toHaveAttribute("aria-checked", "true");
+  await expect(providerGroup(page, "Second")).toHaveText(["Default model", "second-a", "second-b"]);
 
-  // No API key: shown with the reason, and not selectable.
-  const api = providerGroup(page, "Claude API · anthropic (needs E2E_NO_SUCH_KEY)");
-  await expect(api.locator("option").first()).toBeDisabled();
-  await expect(api.locator("option", { hasText: "Opus 5.5" })).toBeDisabled();
+  // No API key: listed apart with the reason, and nothing in it to pick.
+  await expect(blockedProvider(page, "Claude API")).toContainText("needs E2E_NO_SUCH_KEY");
+  await expect(providerGroup(page, "Claude API")).toHaveCount(0);
+
+  // Escape and a click outside both close it.
+  await closeModels(page);
+  await openModels(page);
+  await page.locator(".topbar").click();
+  await expect(modelMenu(page)).toHaveCount(0);
 });
 
 test("the chosen model answers, in a new chat and after changing it mid-conversation", async ({ page }) => {
@@ -43,10 +51,10 @@ test("the chosen model answers, in a new chat and after changing it mid-conversa
   await ask(page, first);
   await expect(answers(page).last()).toHaveText(`Echo from scripted-2: ${first}`);
   await expect(usageLines(page).last()).toContainText("scripted-2 ·");
-  await expect(modelPicker(page)).toHaveValue("scripted::scripted-2");
+  await expectModel(page, "scripted::scripted-2");
 
   await chooseModel(page, "scripted::scripted-1");
-  await expect(modelPicker(page)).toHaveValue("scripted::scripted-1");
+  await expectModel(page, "scripted::scripted-1");
   const second = `two ${unique()}`;
   await ask(page, second);
   await expect(answers(page).last()).toHaveText(`Echo from scripted-1: ${second}`);
@@ -88,7 +96,8 @@ test("a provider's default model can be chosen", async ({ page }) => {
 
 test("a model without thinking levels has no thinking control", async ({ page }) => {
   await open(page);
-  await expect(modelPicker(page)).toBeVisible();
+  await openModels(page);
+  await expect(modelMenu(page)).toBeVisible();
   await expect(thinkingPicker(page)).toHaveCount(0);
 });
 
@@ -100,12 +109,12 @@ test("model and access are kept with the conversation", async ({ page }) => {
   await expect(accessButton(page)).toHaveText("Full auto · brain, web");
 
   await page.reload();
-  await expect(modelPicker(page)).toHaveValue("second::second-b");
+  await expectModel(page, "second::second-b");
   await expect(accessButton(page)).toHaveText("Full auto · brain, web");
 
   // A new chat starts from the recipe's own settings again.
   await newChat(page);
-  await expect(modelPicker(page)).toHaveValue("scripted::scripted-1");
+  await expectModel(page, "scripted::scripted-1");
   await expect(accessButton(page)).toHaveText("Ask before changes · brain, web");
 });
 

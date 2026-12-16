@@ -9,9 +9,14 @@ import {
   chooseRecipe,
   fileText,
   finished,
+  blockedProvider,
+  chooseThinking,
+  closeModels,
+  expectModel,
   modelPicker,
   open,
   openAccounts,
+  openModels,
   providerGroup,
   send,
   thinkingPicker,
@@ -26,9 +31,9 @@ import {
 // The Claude and Codex CLIs are stand-ins (e2e/stack/fake_claude.py, fake_codex.py): no real account is used.
 test.describe.configure({ mode: "serial" });
 
-const CLAUDE = "Claude subscription · claude-subscription";
-const CHATGPT = "ChatGPT subscription · chatgpt-subscription";
-const SIGNED_OUT = " (not signed in: open Accounts)";
+const CLAUDE = "Claude subscription";
+const CHATGPT = "ChatGPT subscription";
+const SIGNED_OUT = "not signed in: open Accounts";
 
 test.beforeAll(async ({ baseURL }) => {
   // Start signed out, also when a failed run is tried again.
@@ -44,16 +49,12 @@ async function closeAccounts(page: Page) {
 
 test("both subscriptions start signed out, and their models can't be chosen", async ({ page }) => {
   await open(page);
-  await expect(
-    providerGroup(page, CLAUDE + SIGNED_OUT)
-      .locator("option")
-      .first(),
-  ).toBeDisabled();
-  await expect(
-    providerGroup(page, CHATGPT + SIGNED_OUT)
-      .locator("option")
-      .first(),
-  ).toBeDisabled();
+  await openModels(page);
+  for (const title of [CLAUDE, CHATGPT]) {
+    await expect(blockedProvider(page, title)).toContainText(SIGNED_OUT);
+    await expect(providerGroup(page, title)).toHaveCount(0);
+  }
+  await closeModels(page);
 
   const dialog = await openAccounts(page);
   await expect(dialog).toContainText("this app never stores your credentials");
@@ -100,13 +101,17 @@ test("Claude: sign in on Anthropic's page, a wrong code is rejected, the right o
 
   // The models are selectable right away, without a reload.
   await closeAccounts(page);
-  await expect(providerGroup(page, CLAUDE).locator("option", { hasText: "Opus (latest)" })).toBeEnabled();
-  await expect(providerGroup(page, CHATGPT + SIGNED_OUT)).toHaveCount(1);
+  await openModels(page);
+  await expect(providerGroup(page, CLAUDE).filter({ hasText: "Opus (latest)" })).toBeEnabled();
+  await expect(blockedProvider(page, CHATGPT)).toContainText(SIGNED_OUT);
+  await closeModels(page);
 });
 
 test("the sign-in is still there after a reload", async ({ page }) => {
   await open(page);
-  await expect(providerGroup(page, CLAUDE).locator("option").first()).toBeEnabled();
+  await openModels(page);
+  await expect(providerGroup(page, CLAUDE).first()).toBeEnabled();
+  await closeModels(page);
   const dialog = await openAccounts(page);
   await expect(account(dialog, "Claude subscription")).toContainText("Signed in · me@example.com · max");
 });
@@ -116,15 +121,17 @@ test("chat through the Claude subscription, with a thinking level and one sessio
 }) => {
   await open(page);
   await chooseModel(page, "claude-subscription::opus");
-  await expect(thinkingPicker(page).locator("option")).toHaveText([
-    "Thinking: default",
-    "Thinking: Low",
-    "Thinking: Medium",
-    "Thinking: High",
-    "Thinking: Extra high",
-    "Thinking: Max",
+  await openModels(page);
+  await expect(thinkingPicker(page).getByRole("menuitemradio")).toHaveText([
+    "Default",
+    "Low",
+    "Medium",
+    "High",
+    "Extra high",
+    "Max",
   ]);
-  await thinkingPicker(page).selectOption("high");
+  await chooseThinking(page, "High");
+  await expect(modelPicker(page)).toContainText("High");
 
   const first = `hello claude ${unique()}`;
   await ask(page, first);
@@ -132,8 +139,8 @@ test("chat through the Claude subscription, with a thinking level and one sessio
   await expect(usageLines(page).last()).toHaveText("claude-fake-1 · 2.0k in / 30 out · $0.012 list price");
 
   // The second message continues the same CLI session; usage is this message's share, not the session total.
-  await thinkingPicker(page).selectOption("");
-  await expect(thinkingPicker(page)).toHaveValue("");
+  await chooseThinking(page, "Default");
+  await expect(modelPicker(page)).not.toContainText("High");
   await chooseModel(page, "claude-subscription::sonnet");
   const second = `again ${unique()}`;
   await ask(page, second);
@@ -143,7 +150,7 @@ test("chat through the Claude subscription, with a thinking level and one sessio
   await expect(usageLines(page).last()).toHaveText("claude-fake-1 · 2.0k in / 30 out · $0.012 list price");
 
   await page.reload();
-  await expect(modelPicker(page)).toHaveValue("claude-subscription::sonnet");
+  await expectModel(page, "claude-subscription::sonnet");
   await expect(answers(page)).toHaveCount(2);
 });
 
@@ -196,25 +203,22 @@ test("ChatGPT: enter the shown code on OpenAI's page and the dialog notices by i
 
   // Its models come from the CLI's own catalog; hidden ones are left out.
   await closeAccounts(page);
-  await expect(providerGroup(page, CHATGPT).locator("option")).toHaveText([
-    "chatgpt-subscription · default model",
-    "GPT Fake",
-    "GPT Fake Mini",
-  ]);
-  await expect(providerGroup(page, CHATGPT).locator("option").nth(1)).toBeEnabled();
+  await openModels(page);
+  await expect(providerGroup(page, CHATGPT)).toHaveText(["Default model", "GPT Fake", "GPT Fake Mini"]);
+  await expect(providerGroup(page, CHATGPT).nth(1)).toBeEnabled();
+  await closeModels(page);
 });
 
 test("chat through the ChatGPT subscription; thinking levels follow the chosen model", async ({ page }) => {
   await open(page);
   await chooseModel(page, "chatgpt-subscription::gpt-fake-mini");
-  await expect(thinkingPicker(page).locator("option")).toHaveText(["Thinking: default", "Thinking: Low"]);
+  await openModels(page);
+  await expect(thinkingPicker(page).getByRole("menuitemradio")).toHaveText(["Default", "Low"]);
+  await closeModels(page);
   await chooseModel(page, "chatgpt-subscription::gpt-fake");
-  await expect(thinkingPicker(page).locator("option")).toHaveText([
-    "Thinking: default",
-    "Thinking: Low",
-    "Thinking: High",
-  ]);
-  await thinkingPicker(page).selectOption("high");
+  await openModels(page);
+  await expect(thinkingPicker(page).getByRole("menuitemradio")).toHaveText(["Default", "Low", "High"]);
+  await chooseThinking(page, "High");
 
   const first = `hello codex ${unique()}`;
   await ask(page, first);
@@ -262,11 +266,9 @@ test("signing out asks first, then the models are unavailable and open conversat
   await expect(claude.getByRole("button", { name: "Sign in" })).toBeVisible();
   await expect(account(dialog, "ChatGPT subscription")).toContainText("Signed in");
   await closeAccounts(page);
-  await expect(
-    providerGroup(page, CLAUDE + SIGNED_OUT)
-      .locator("option")
-      .first(),
-  ).toBeDisabled();
+  await openModels(page);
+  await expect(blockedProvider(page, CLAUDE)).toContainText(SIGNED_OUT);
+  await closeModels(page);
 
   // The conversation that used the subscription explains what to do instead of failing silently.
   await ask(page, "are you still there?");

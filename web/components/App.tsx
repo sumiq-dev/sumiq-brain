@@ -397,7 +397,13 @@ export default function App() {
               rows={Math.min(8, Math.max(2, draft.split("\n").length))}
             />
             <div className="composer-bar">
-              <ChatControls providers={providers} options={options} recipe={recipe} onChange={changeOptions} />
+              <ChatControls
+                providers={providers}
+                options={options}
+                recipe={recipe}
+                onChange={changeOptions}
+                onAccounts={() => setShowAccounts(true)}
+              />
               {runId ? (
                 <button className="btn send stop" onClick={() => api.cancel(runId).catch(fail)}>
                   <span className="stop-square" aria-hidden />
