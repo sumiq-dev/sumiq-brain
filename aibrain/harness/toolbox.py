@@ -4,6 +4,7 @@ its recipe allows. Risky calls wait for the user's approval. Every call is repor
 from __future__ import annotations
 
 import difflib
+import html
 import ipaddress
 import json
 import os
@@ -47,6 +48,17 @@ class Tool:
     schema: dict
     handler: Callable[[dict], str]
     approval: Callable[[dict], str | None] | None = None  # returns a reason when approval is needed
+
+
+class Sourced(str):
+    """A tool's output together with the web pages it came from ({url, title, kind}); kind is "page" for
+    a page that was read and "result" for a search result. The UI lists them under the answer."""
+    sources: list[dict]
+
+    def __new__(cls, text: str, sources: list[dict]):
+        out = super().__new__(cls, text)
+        out.sources = sources
+        return out
 
 
 def _schema(props: dict, required: list[str]) -> dict:
@@ -108,7 +120,8 @@ class ApprovalBroker:
 class Toolbox:
     def __init__(self, vault: Vault, recipe: Recipe, actor: str, emit: Emit, broker: ApprovalBroker,
                  run_id: str = "", cancel: threading.Event | None = None, searxng_url: str | None = None,
-                 import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False):
+                 import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False,
+                 attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None):
         self.vault = vault
         self.recipe = recipe
         self.emit = emit
@@ -132,6 +145,10 @@ class Toolbox:
             self._add_shell_tool()
         if recipe.web:
             self._add_web_tools()
+        if attachments:
+            self._add_attachment_tool(attachments)
+        if save_conversation and not read_only:
+            self._add_save_tool(save_conversation)
 
     def specs(self, exclude: set[str] = frozenset()) -> list[Tool]:
         return [t for name, t in self.tools.items() if name not in exclude]
@@ -142,19 +159,24 @@ class Toolbox:
         args = args if isinstance(args, dict) else {}
         self.emit({"type": "tool_call", "id": call_id, "name": name, "args": args})
         tool = self.tools.get(name)
+        sources = None
         try:
             if tool is None:
                 raise ToolError(f"tool '{name}' is not available to this agent")
             reason = tool.approval(args) if tool.approval and not self.auto_approve else None
             if reason and not self.broker.request(self.run_id, name, args, reason, self.emit, self.cancel):
                 raise ToolError("the user denied this action")
-            text, is_error = _clip(tool.handler(args)), False
+            raw = tool.handler(args)
+            text, is_error, sources = _clip(raw), False, getattr(raw, "sources", None)
         except (ToolError, VaultError) as e:
             text, is_error = str(e), True
         except Exception as e:  # never let one tool call end the conversation
             text, is_error = f"internal error: {type(e).__name__}: {e}", True
-        self.emit({"type": "tool_result", "id": call_id, "name": name, "is_error": is_error,
-                   "output": text if len(text) <= 4000 else text[:4000] + "…"})
+        result = {"type": "tool_result", "id": call_id, "name": name, "is_error": is_error,
+                  "output": text if len(text) <= 4000 else text[:4000] + "…"}
+        if sources:
+            result["sources"] = sources
+        self.emit(result)
         return text, is_error
 
     # ------------------------------------------------------------------- brain
@@ -339,13 +361,53 @@ class Toolbox:
                      "timeout": {"type": "integer", "description": "seconds, default 120"}}, ["command"]),
             run_command, reason)
 
+    # ------------------------------------------------------------------ saving
+
+    def _add_save_tool(self, request: Callable[[], None]) -> None:
+        def save(args):
+            request()
+            return ("This conversation will be saved into the brain as soon as your answer is complete: the "
+                    "whole transcript, and the librarian then files what matters into notes. Tell the user so; "
+                    "don't write the same things into notes yourself.")
+
+        self.tools["save_conversation"] = Tool(
+            "save_conversation",
+            "Save this whole conversation into the brain: its transcript is kept, and the librarian files the "
+            "decisions, facts, todos and preferences in it into notes. Use it when the user asks to save, keep or "
+            "remember this conversation or chat. To remember one specific thing, write a note instead.",
+            _schema({}, []), save)
+
+    # ------------------------------------------------------------- attachments
+
+    def _add_attachment_tool(self, texts: dict[str, str]) -> None:
+        """`texts`: the files attached in this conversation, by name, with the file holding their text."""
+        def read_attachment(args):
+            path = texts.get(str(args.get("name")))
+            if path is None:
+                raise ToolError(f"no attached file named '{args.get('name')}'; attached: {', '.join(texts)}")
+            text = Path(path).read_text(encoding="utf-8")
+            start = max(0, int(args.get("start") or 0))
+            chunk = text[start:start + max(1, min(int(args.get("max_chars") or 20_000), 60_000))]
+            end = start + len(chunk)
+            more = f"; continue with start {end}" if end < len(text) else "; this is the end"
+            return f"[{args['name']}: characters {start}-{end} of {len(text)}{more}]\n{chunk}"
+
+        self.tools["read_attachment"] = Tool(
+            "read_attachment",
+            "Read a slice of a file the user attached in this conversation. Short files are already in the "
+            "message; use this for the rest of a long one.",
+            _schema({"name": {"type": "string", "description": "The attached file's name"},
+                     "start": {"type": "integer", "description": "First character, default 0"},
+                     "max_chars": {"type": "integer", "description": "default 20000"}}, ["name"]), read_attachment)
+
     # --------------------------------------------------------------------- web
 
     def _add_web_tools(self) -> None:
         def web_fetch(args):
-            text, ctype = fetch_url(args["url"])
+            text, ctype, title = fetch_url(args["url"])
             limit = min(int(args.get("max_chars") or 20_000), 60_000)
-            return f"[{args['url']} · {ctype}]\n{_clip(text, limit)}"
+            return Sourced(f"[{args['url']} · {ctype}]\n{_clip(text, limit)}",
+                           [{"url": args["url"], "title": title, "kind": "page"}])
 
         self.tools["web_fetch"] = Tool(
             "web_fetch", "Fetch a web page or document and return its text.",
@@ -355,7 +417,9 @@ class Toolbox:
         def web_search(args):
             limit = max(1, min(int(args.get("limit") or 8), 20))
             results = search_web(args["query"], limit, self.searxng_url)
-            return "\n".join(f"- {r['title']}\n  {r['url']}\n  {r['snippet'][:300]}" for r in results) or "no results"
+            text = "\n".join(f"- {r['title']}\n  {r['url']}\n  {r['snippet'][:300]}" for r in results)
+            return Sourced(text or "no results", [{"url": r["url"], "title": r["title"], "kind": "result"}
+                                                  for r in results if r["url"].startswith(("http://", "https://"))])
 
         self.tools["web_search"] = Tool(
             "web_search", "Search the web. Returns titles, URLs and snippets; use web_fetch to read a page.",
@@ -407,7 +471,11 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch_url(url: str, max_bytes: int = 5_000_000) -> tuple[str, str]:
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+def fetch_url(url: str, max_bytes: int = 5_000_000) -> tuple[str, str, str]:
+    """The page's text, its content type and its title ("" when it has none)."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ToolError("only http(s) URLs can be fetched")
@@ -424,9 +492,11 @@ def fetch_url(url: str, max_bytes: int = 5_000_000) -> tuple[str, str]:
     except urllib.error.URLError as e:
         raise ToolError(f"cannot fetch {url}: {e.reason}")
     if ctype in ("text/html", "application/xhtml+xml"):
-        return html_to_text(data.decode(charset, errors="replace")), ctype
+        page = data.decode(charset, errors="replace")
+        title = _TITLE_RE.search(page[:200_000])
+        return html_to_text(page), ctype, " ".join(html.unescape(title.group(1)).split())[:200] if title else ""
     if ctype.startswith("text/") or ctype in ("application/json", "application/xml"):
-        return data.decode(charset, errors="replace"), ctype
+        return data.decode(charset, errors="replace"), ctype, ""
     suffix = {"application/pdf": ".pdf",
               "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx"}.get(ctype)
     if suffix:
@@ -435,5 +505,5 @@ def fetch_url(url: str, max_bytes: int = 5_000_000) -> tuple[str, str]:
             tmp.flush()
             text = extract_text(Path(tmp.name))
         if text:
-            return text, ctype
+            return text, ctype, ""
     raise ToolError(f"{url} returned {ctype}, which can't be read as text")

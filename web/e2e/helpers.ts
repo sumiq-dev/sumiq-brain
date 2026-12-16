@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -10,6 +10,14 @@ export const TOKEN = "e2e-token";
 const STACK = path.join(import.meta.dirname, ".stack");
 export const workspaceFile = (name: string) => path.join(STACK, "workspace", name);
 export const vaultFile = (name: string) => path.join(STACK, "vault", name);
+/** Any file of the test stack, e.g. an upload under harness/uploads. */
+export const stackFile = (...parts: string[]) => path.join(STACK, ...parts);
+/** Every file under a folder of the brain, as full paths. */
+export const vaultFiles = (folder: string): string[] => {
+  const root = vaultFile(folder);
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, encoding: "utf8" }).map((f) => path.join(root, f));
+};
 export const fileExists = (file: string) => existsSync(file);
 export const fileText = (file: string) => readFileSync(file, "utf8");
 

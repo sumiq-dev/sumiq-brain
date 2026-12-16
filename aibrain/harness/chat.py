@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -39,6 +40,49 @@ def _add(usage: dict, **counts) -> None:
             usage[k] = usage.get(k, 0) + v
 
 
+def _source_lines(sources: list[dict]) -> str:
+    return "\n".join(f"- {s['title']}\n  {s['url']}" if s["title"] else f"- {s['url']}" for s in sources)
+
+
+def server_web_result(block: dict) -> dict:
+    """A tool_result event for a web search or fetch that Anthropic ran server-side, with its sources."""
+    content, sources, error = block.get("content"), [], ""
+    if block.get("type") == "web_search_tool_result":
+        if isinstance(content, list):
+            sources = [{"url": r["url"], "title": r.get("title") or "", "kind": "result"}
+                       for r in content if isinstance(r, dict) and r.get("url")]
+        elif isinstance(content, dict):
+            error = str(content.get("error_code") or "search failed")
+    elif isinstance(content, dict) and content.get("url"):
+        document = (content.get("content") or {}) if isinstance(content.get("content"), dict) else {}
+        sources = [{"url": content["url"], "title": document.get("title") or "", "kind": "page"}]
+    elif isinstance(content, dict):
+        error = str(content.get("error_code") or "fetch failed")
+    event = {"type": "tool_result", "id": block.get("tool_use_id"), "name": "", "is_error": bool(error),
+             "output": error or _source_lines(sources) or "no results", "server": True}
+    if sources:
+        event["sources"] = sources
+    return event
+
+
+def cli_web_sources(name: str, args: dict, output: str) -> list[dict]:
+    """Sources of Claude Code's own WebSearch / WebFetch, read from what the tool printed."""
+    if name == "WebFetch":
+        return [{"url": args["url"], "title": "", "kind": "page"}] if str(args.get("url", "")).startswith("http") else []
+    sources, seen = [], set()
+    for chunk in re.findall(r"\[\s*\{.*?\}\s*\]", output, re.S):  # "Links: [{"title": …, "url": …}, …]"
+        try:
+            links = json.loads(chunk)
+        except json.JSONDecodeError:
+            continue
+        for link in links:
+            url = link.get("url") if isinstance(link, dict) else None
+            if isinstance(url, str) and url.startswith("http") and url not in seen:
+                seen.add(url)
+                sources.append({"url": url, "title": str(link.get("title") or ""), "kind": "result"})
+    return sources
+
+
 class ChatEngine:
     def __init__(self, spec: AgentSpec, toolbox: Toolbox, emit: Emit, cancel: threading.Event,
                  workdir: Path):
@@ -48,14 +92,15 @@ class ChatEngine:
         self.cancel = cancel
         self.workdir = workdir  # per-thread folder for CLI session files
 
-    def turn(self, state: dict, system: str, user_text: str) -> TurnResult:
+    def turn(self, state: dict, system: str, user_text: str, images: list[dict] = ()) -> TurnResult:
+        """`images`: pictures attached to this message ({name, mime, path, data: base64})."""
         raise NotImplementedError
 
 
 # ------------------------------------------------------------------------ Claude API
 
 class AnthropicChat(ChatEngine):
-    def turn(self, state, system, user_text):
+    def turn(self, state, system, user_text, images=()):
         import anthropic
 
         key = self.spec.provider.api_key()
@@ -79,7 +124,9 @@ class AnthropicChat(ChatEngine):
         use_fallback = model in FALLBACK_MODELS and not base_url and self.spec.provider.options.get("fallbacks", True)
 
         history = state.setdefault("messages", [])
-        history.append({"role": "user", "content": user_text})
+        history.append({"role": "user", "content": user_text if not images else [
+            *({"type": "image", "source": {"type": "base64", "media_type": i["mime"], "data": i["data"]}}
+              for i in images), {"type": "text", "text": user_text}]})
         usage: dict = {}
         for _ in range(self.spec.max_turns):
             if self.cancel.is_set():
@@ -111,6 +158,8 @@ class AnthropicChat(ChatEngine):
                 if b.type == "server_tool_use":
                     self.emit({"type": "tool_call", "id": b.id, "name": b.name, "args": dict(b.input or {}),
                                "server": True})
+                elif b.type in ("web_search_tool_result", "web_fetch_tool_result"):
+                    self.emit(server_web_result(b.model_dump(mode="json", exclude_none=True)))
             if msg.stop_reason == "refusal":
                 self.emit({"type": "text", "delta": "\n\n(The model declined this request.)"})
                 return TurnResult("refusal", usage, model)
@@ -131,7 +180,7 @@ class AnthropicChat(ChatEngine):
 # ------------------------------------------------------------ OpenAI / open-weight
 
 class OpenAIChat(ChatEngine):
-    def turn(self, state, system, user_text):
+    def turn(self, state, system, user_text, images=()):
         import openai
 
         opts = self.spec.provider.options
@@ -144,7 +193,9 @@ class OpenAIChat(ChatEngine):
         tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                    "parameters": t.schema}} for t in self.toolbox.specs()]
         history = state.setdefault("messages", [])
-        history.append({"role": "user", "content": user_text})
+        history.append({"role": "user", "content": user_text if not images else [
+            {"type": "text", "text": user_text},
+            *({"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}} for i in images)]})
         extra = dict(opts.get("extra_body") or {})
         usage: dict = {}
         for _ in range(self.spec.max_turns):
@@ -270,7 +321,7 @@ class ClaudeCodeChat(ChatEngine):
     thread (resumed each turn); its built-in tools are off except web search/fetch, and everything
     else goes through the toolbox over MCP."""
 
-    def turn(self, state, system, user_text):
+    def turn(self, state, system, user_text, images=()):
         cli = self.spec.provider.options.get("command") or shutil.which("claude")
         if not cli:
             raise EngineError("'claude' CLI not found")
@@ -279,7 +330,7 @@ class ClaudeCodeChat(ChatEngine):
         session = state.setdefault("session_id", str(uuid.uuid4()))
         web = self.toolbox.recipe.web
         mcp = RunMcpServer(self.toolbox, CLI_OWN_TOOLS)  # the CLI searches the web itself
-        self._builtin_ids: set[str] = set()
+        self._builtin: dict[str, tuple[str, dict]] = {}  # the CLI's own tool calls: id -> (name, args)
         try:
             config = {"mcpServers": {"harness": {"type": "http", "url": mcp.url,
                                                  "headers": {"Authorization": f"Bearer {mcp.token}"}}}}
@@ -287,6 +338,11 @@ class ClaudeCodeChat(ChatEngine):
                    "--system-prompt", system, "--mcp-config", json.dumps(config), "--strict-mcp-config",
                    "--tools", "WebSearch,WebFetch" if web else "",
                    "--allowedTools", "mcp__harness" + (",WebSearch,WebFetch" if web else "")]
+            if images:  # pictures can't go in as plain text: send the message as one stream-json line
+                cmd += ["--input-format", "stream-json"]
+                content = [*({"type": "image", "source": {"type": "base64", "media_type": i["mime"], "data": i["data"]}}
+                             for i in images), {"type": "text", "text": user_text}]
+                user_text = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
             cmd += ["--session-id", session] if first else ["--resume", session]
             if self.spec.model:
                 cmd += ["--model", self.spec.model]
@@ -374,17 +430,23 @@ class ClaudeCodeChat(ChatEngine):
             for block in (event.get("message") or {}).get("content") or []:
                 # Built-in web tools are reported here; toolbox tools report themselves.
                 if block.get("type") == "tool_use" and not str(block.get("name", "")).startswith("mcp__"):
-                    self._builtin_ids.add(block.get("id"))
+                    self._builtin[block.get("id")] = (str(block.get("name")), block.get("input") or {})
                     self.emit({"type": "tool_call", "id": block.get("id"), "name": block.get("name"),
                                "args": block.get("input") or {}, "server": True})
         elif kind == "user":
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result" and \
-                        block.get("tool_use_id") in self._builtin_ids:
+                        block.get("tool_use_id") in self._builtin:
                     content = block.get("content")
-                    text = content if isinstance(content, str) else json.dumps(content)[:2000]
-                    self.emit({"type": "tool_result", "id": block.get("tool_use_id"), "name": "",
-                               "is_error": bool(block.get("is_error")), "output": text[:2000], "server": True})
+                    if isinstance(content, list):  # text blocks
+                        content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict)) or json.dumps(content)
+                    text = content if isinstance(content, str) else json.dumps(content)
+                    result = {"type": "tool_result", "id": block.get("tool_use_id"), "name": "",
+                              "is_error": bool(block.get("is_error")), "output": text[:2000], "server": True}
+                    sources = [] if block.get("is_error") else cli_web_sources(*self._builtin[block["tool_use_id"]], text)
+                    if sources:
+                        result["sources"] = sources
+                    self.emit(result)
         return None
 
 
@@ -411,7 +473,7 @@ class CodexChat(ChatEngine):
     per thread, resumed each turn. Its built-in shell and code tools are disabled and it runs in a
     read-only sandbox; the toolbox is reached through a stdio bridge to the turn's MCP endpoint."""
 
-    def turn(self, state, system, user_text):
+    def turn(self, state, system, user_text, images=()):
         cli = self.spec.provider.options.get("command") or shutil.which("codex")
         if not cli:
             raise EngineError("'codex' CLI not found")
@@ -439,6 +501,7 @@ class CodexChat(ChatEngine):
             args += [a for f in CODEX_DISABLED for a in ("--disable", f)]
             if self.spec.model:
                 args += ["-m", self.spec.model]
+            args += [f"--image={i['path']}" for i in images]
             common = ["--json", "--skip-git-repo-check", "--ignore-user-config", *args]
             cmd = [cli, "exec", "resume", *common, thread_id, "-"] if thread_id else [cli, "exec", *common, "-"]
             # A resumed session already has its instructions; a new one gets them with the first message.

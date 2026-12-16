@@ -6,7 +6,9 @@ export function applyEvent(items: Item[], e: RunEvent): Item[] {
   const last = next[next.length - 1];
   switch (e.type) {
     case "run_started":
-      if (e.text) next.push({ kind: "user", text: e.text });
+      if (e.text || e.attachments?.length) {
+        next.push({ kind: "user", text: e.text, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
+      }
       return next;
     case "text":
       if (last?.kind === "assistant") next[next.length - 1] = { ...last, text: (last.text || "") + (e.delta || "") };

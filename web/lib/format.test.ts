@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { argSummary, tokens, withNoteLinks } from "./format";
+import { argSummary, fileSize, tokens, withNoteLinks } from "./format";
+
+describe("fileSize", () => {
+  it("uses the unit a person would", () => {
+    expect(fileSize(512)).toBe("512 B");
+    expect(fileSize(48_300)).toBe("48 KB");
+    expect(fileSize(2_340_000)).toBe("2.3 MB");
+  });
+});
 
 describe("withNoteLinks", () => {
   it("turns note links into markdown links the chat renders as chips", () => {

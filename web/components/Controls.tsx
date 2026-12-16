@@ -18,7 +18,7 @@ const ACCESS: { id: Access; label: string; hint: string }[] = [
 ];
 
 /** Closes a popover on a click outside it or on Escape. */
-function usePopover(open: boolean, setOpen: (open: boolean) => void) {
+export function usePopover(open: boolean, setOpen: (open: boolean) => void) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -243,21 +243,16 @@ function AccessMenu({
   const [open, setOpen] = useState(false);
   const box = usePopover(open, setOpen);
   const mode = ACCESS.find((a) => a.id === options.access) ?? ACCESS[1];
-  const noFolders = !recipe?.workspaces.length;
+  // Files and Shell work in a recipe's project folders: without folders there is nothing to switch.
+  const folders = recipe?.workspaces.length ? recipe.workspaces : null;
   const tools = [
     { key: "web" as const, label: "Web", disabled: false, hint: "Search and read web pages" },
-    {
-      key: "files" as const,
-      label: "Files",
-      disabled: noFolders,
-      hint: noFolders ? "This recipe has no project folders" : recipe!.workspaces.join(", "),
-    },
-    {
-      key: "shell" as const,
-      label: "Shell",
-      disabled: noFolders,
-      hint: noFolders ? "This recipe has no project folders" : "Run commands in the project folders",
-    },
+    ...(folders
+      ? [
+          { key: "files" as const, label: "Files", disabled: false, hint: folders.join(", ") },
+          { key: "shell" as const, label: "Shell", disabled: false, hint: "Run commands in the project folders" },
+        ]
+      : []),
   ];
   const active = ["brain", ...tools.filter((t) => options[t.key]).map((t) => t.label.toLowerCase())];
   return (

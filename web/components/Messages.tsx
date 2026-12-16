@@ -3,8 +3,10 @@
 import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Item } from "@/lib/api";
+import type { Item, Source } from "@/lib/api";
 import { argSummary, tokens, withNoteLinks } from "@/lib/format";
+import { hostOf, sourcesByAnswer } from "@/lib/sources";
+import { AttachedFiles } from "./Attachments";
 
 export function Markdown({ text }: { text: string }) {
   return (
@@ -53,6 +55,8 @@ const TOOL_LABELS: Record<string, string> = {
   fs_write: "Write file",
   fs_edit: "Edit file",
   run_command: "Run command",
+  read_attachment: "Read attachment",
+  save_conversation: "Save conversation",
   web_fetch: "Fetch page",
   web_search: "Search web",
   WebSearch: "Search web",
@@ -110,6 +114,25 @@ export function ApprovalCard({ item, onDecide }: { item: Item; onDecide: (approv
   );
 }
 
+/** The web pages an answer drew on, as links under it. */
+export function Sources({ sources }: { sources: Source[] }) {
+  return (
+    <nav className="sources" aria-label="Sources">
+      <span className="sources-label">Sources</span>
+      <ol>
+        {sources.map((s) => (
+          <li key={s.url}>
+            <a className="source" href={s.url} target="_blank" rel="noopener noreferrer" title={s.url}>
+              <span className="source-host">{hostOf(s.url)}</span>
+              {s.title && <span className="source-title">{s.title}</span>}
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
 export function UsageLine({ item }: { item: Item }) {
   const input = (item.input_tokens || 0) + (item.cache_read_tokens || 0) + (item.cache_write_tokens || 0);
   return (
@@ -131,6 +154,7 @@ export function Conversation({
   onDecide: (approvalId: string, approved: boolean) => void;
 }) {
   const results = new Map(items.filter((i) => i.kind === "tool_result" && i.id).map((i) => [i.id, i]));
+  const sources = sourcesByAnswer(items, running);
   return (
     <>
       {items.map((item, n) => {
@@ -138,13 +162,15 @@ export function Conversation({
           case "user":
             return (
               <div key={n} className="msg user">
-                <div className="bubble">{item.text}</div>
+                {!!item.attachments?.length && <AttachedFiles files={item.attachments} />}
+                {item.text && <div className="bubble">{item.text}</div>}
               </div>
             );
           case "assistant":
             return (
               <div key={n} className="msg assistant">
                 <Markdown text={item.text || ""} />
+                {sources.has(n) && <Sources sources={sources.get(n)!} />}
               </div>
             );
           case "tool_call":

@@ -18,6 +18,7 @@ from .. import graph
 from ..vault import VaultError
 from . import options
 from .accounts import AccountError
+from .attachments import MAX_BYTES, AttachmentError, public
 from .runtime import Runtime
 
 
@@ -27,7 +28,8 @@ class NewThread(BaseModel):
 
 
 class NewMessage(BaseModel):
-    text: str
+    text: str = ""
+    attachments: list[str] = []  # ids of uploaded files
 
 
 class Decision(BaseModel):
@@ -162,7 +164,26 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         except KeyError:  # the thread's recipe was deleted
             opts = None
         return {**{k: v for k, v in t.items() if k != "state"}, "items": runtime.store.items(tid),
-                "active_run": active, "options": opts}
+                "active_run": active, "options": opts, "saved": runtime.saved(t)}
+
+    # Saving a conversation into the brain: the transcript at once, the filing into notes in the background.
+    @app.post("/api/threads/{tid}/save", dependencies=api)
+    def save_thread(tid: str):
+        try:
+            return runtime.save_thread(tid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        except (ValueError, VaultError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/threads/{tid}/saved", dependencies=api)
+    def saved_thread(tid: str):
+        t = runtime.store.thread(tid)
+        if t is None:
+            raise HTTPException(404, "unknown thread")
+        return runtime.saved(t)
 
     @app.patch("/api/threads/{tid}", dependencies=api)
     def update_thread(tid: str, body: dict):
@@ -177,15 +198,45 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     def delete_thread(tid: str):
         if tid in runtime._active:
             raise HTTPException(409, "conversation is still answering")
-        runtime.store.delete_thread(tid)
+        runtime.delete_thread(tid)
+        return {"ok": True}
+
+    # Files for a message: uploaded first (the raw file as the request body), then sent by id.
+    @app.post("/api/uploads", dependencies=api)
+    async def upload(request: Request, name: str):
+        if int(request.headers.get("content-length") or 0) > MAX_BYTES:
+            raise HTTPException(413, f"the file is larger than {MAX_BYTES // 1_000_000} MB")
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_BYTES:
+                raise HTTPException(413, f"the file is larger than {MAX_BYTES // 1_000_000} MB")
+        try:
+            return public(await asyncio.to_thread(runtime.attachments.add, name, bytes(data)))
+        except AttachmentError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/uploads/{aid}", dependencies=api)
+    def delete_upload(aid: str):
+        """Drop a file that was uploaded but not sent. Files of sent messages go with their conversation."""
+        try:
+            runtime.attachments.get(aid)
+        except AttachmentError as e:
+            raise HTTPException(404, str(e))
+        if any(aid in (runtime.store.thread(t["id"]) or {}).get("state", {}).get("attachments", {})
+               for t in runtime.store.threads()):
+            raise HTTPException(409, "this file belongs to a conversation")
+        runtime.attachments.remove(aid)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/messages", dependencies=api)
     def send(tid: str, body: NewMessage):
-        if not body.text.strip():
+        if not body.text.strip() and not body.attachments:
             raise HTTPException(400, "empty message")
         try:
-            run = runtime.start(tid, body.text)
+            run = runtime.start(tid, body.text, body.attachments)
+        except AttachmentError as e:
+            raise HTTPException(400, str(e))
         except KeyError as e:
             raise HTTPException(404, str(e))
         except RuntimeError as e:

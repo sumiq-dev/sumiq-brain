@@ -14,12 +14,17 @@ What the scripted model does is decided by the last line of the user's message:
     !fail                 answer with an API error
     !markdown             answer with a table, a link and note links
     !context              report what the model was given (tools, earlier messages, notes)
+    !attachments          report the files attached to the message, as the model got them
     anything else         "Echo from <model>: <text>"
 
 The stand-in search service answers every query with three made-up results that name the query, except:
 
     a query with "nothing-to-find"   no results
     a query with "refuse-json"       HTTP 403, as SearXNG does when JSON output is switched off
+
+The scripted model is also the librarian that files a saved conversation: it writes one note that cites
+the conversation and finishes the conversation's summary. A conversation with "!unfiled" in it is left
+unfiled, as when the librarian gives up.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -55,6 +61,57 @@ See [the docs](https://example.com/docs) and [[gacha-rates]] or [[projects/game/
 def last_line(text: str) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines[-1] if lines else ""
+
+
+def message_text(message: dict) -> tuple[str, int]:
+    """A message's text and how many images came with it (content is a string, or a list of parts)."""
+    content = message.get("content") or ""
+    if isinstance(content, str):
+        return content, 0
+    text = "\n".join(p.get("text", "") for p in content if p.get("type") == "text")
+    return text, sum(1 for p in content if p.get("type") == "image_url")
+
+
+def attachments_report(body: dict, text: str, images: int) -> str:
+    names = re.findall(r"\[Attached (?:file|image): (.+?)(?: \(|\. )", text)
+    blocks = re.findall(r"<attachment name=\"(.+?)\">\n(.*?)\n</attachment>", text, re.S)
+    tools = {t["function"]["name"] for t in body.get("tools") or []}
+    return "\n".join([
+        f"files: {', '.join(names) or 'none'}",
+        f"images: {images}",
+        *(f"text of {name}: {' '.join(content.split())[:200]}" for name, content in blocks),
+        f"read_attachment: {'yes' if 'read_attachment' in tools else 'no'}",
+    ])
+
+
+def librarian_reply(body: dict) -> dict:
+    """The librarian's side of filing a saved conversation, as a plain (not streamed) completion."""
+    last = body["messages"][-1]
+    message: dict = {"role": "assistant", "content": "Filed."}
+    task = body["messages"][1]["content"]
+    name = re.search(r"saved to the brain: \[\[(.+?)\]\]", task)
+    if last["role"] == "user" and name and "!unfiled" not in task:
+        time.sleep(1.0)  # long enough for the UI to show that filing is going on
+        name = name.group(1)
+        if "saved before" in task:
+            calls = [("edit_note", {"name": name, "summary": "A test conversation, continued.", "status": "current"})]
+        else:
+            calls = [
+                ("write_note", {"path": f"topics/filed-{name}.md", "title": f"Filed from {name}",
+                                "summary": "What the test conversation was about.",
+                                "body": f"Kept from [[{name}]].", "sources": [name]}),
+                ("edit_note", {"name": name, "summary": "A test conversation.", "status": "current",
+                               "find": "Summary pending.", "replace": f"Filed into [[filed-{name}]]."}),
+            ]
+        message = {"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"call_{n}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+            for n, (tool, args) in enumerate(calls)]}
+    elif last["role"] == "user":
+        message["content"] = "Nothing filed."
+    return {"id": "chatcmpl-e2e", "object": "chat.completion", "created": 0, "model": body["model"],
+            "choices": [{"index": 0, "message": message,
+                         "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 40, "total_tokens": 940}}
 
 
 def context_report(body: dict, text: str) -> str:
@@ -100,8 +157,10 @@ class ScriptedModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        if not body.get("stream"):
+            return self._json(200, librarian_reply(body))
         model, last = body["model"], body["messages"][-1]
-        text = last.get("content") or ""
+        text, images = message_text(last)
         command = last_line(text) if last["role"] == "user" else ""
         if command == "!fail":
             return self._json(400, {"error": {"message": "scripted failure", "type": "invalid_request_error"}})
@@ -131,6 +190,8 @@ class ScriptedModel(BaseHTTPRequestHandler):
                     pieces = [MARKDOWN]
                 elif command == "!context":
                     pieces = [context_report(body, text)]
+                elif command == "!attachments":
+                    pieces = [attachments_report(body, text, images)]
                 else:
                     pieces = [f"Echo from {model}: ", command]
                 for piece in pieces:
