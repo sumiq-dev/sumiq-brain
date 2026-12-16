@@ -27,7 +27,7 @@ export async function open(page: Page, url = "/") {
   }, TOKEN);
   await page.goto(url);
   // The controls show up once the recipes are loaded: from then on a message goes to the right agent.
-  await expect(page.getByLabel("Model")).toBeVisible();
+  await expect(modelPicker(page)).toBeVisible();
 }
 
 export const composer = (page: Page) => page.getByPlaceholder(/^(Message|Answering)/);
@@ -85,15 +85,48 @@ export const approvalCard = (page: Page) => page.locator(".approval");
 
 // ---------- chat controls ----------
 
-export const modelPicker = (page: Page) => page.getByLabel("Model");
-export const thinkingPicker = (page: Page) => page.getByLabel("Thinking");
+export const modelPicker = (page: Page) => page.getByRole("button", { name: /^Model: / });
+export const modelMenu = (page: Page) => page.getByRole("menu", { name: "Model" });
+export const thinkingPicker = (page: Page) => modelMenu(page).getByRole("group", { name: "Thinking" });
 export const accessButton = (page: Page) => page.locator(".access-button");
-export const providerGroup = (page: Page, label: string) => modelPicker(page).locator(`optgroup[label="${label}"]`);
+/** A provider's models in the open model menu, by the provider's title ("Claude subscription", "Scripted"). */
+export const providerGroup = (page: Page, title: string) =>
+  modelMenu(page).getByRole("group", { name: title, exact: true }).getByRole("menuitemradio");
+/** A provider that can't be used, listed under "Not available" with the reason. */
+export const blockedProvider = (page: Page, title: string) =>
+  modelMenu(page).getByRole("group", { name: "Not available" }).locator(".menu-item").filter({ hasText: title });
+
+/** Opens the model menu under the message box, if it isn't open yet. */
+export async function openModels(page: Page) {
+  if ((await modelPicker(page).getAttribute("aria-expanded")) !== "true") await modelPicker(page).click();
+  await expect(modelMenu(page)).toBeVisible();
+  return modelMenu(page);
+}
+
+export async function closeModels(page: Page) {
+  await page.keyboard.press("Escape");
+  await expect(modelMenu(page)).toHaveCount(0);
+}
+
+/** The conversation's model, as "provider::model". */
+export const expectModel = (page: Page, value: string) =>
+  expect(modelPicker(page)).toHaveAttribute("data-value", value);
 
 /** Picks a model ("provider::model") and waits until the conversation has it. */
 export async function chooseModel(page: Page, value: string) {
-  await modelPicker(page).selectOption(value);
-  await expect(modelPicker(page)).toHaveValue(value);
+  const menu = await openModels(page);
+  await menu.locator(`[role="menuitemradio"][data-value="${value}"]`).click();
+  await expectModel(page, value);
+  if (await modelMenu(page).count()) await closeModels(page);
+}
+
+/** Sets the thinking level by its label ("Default", "Low", "High", ...) and waits until it is stored. */
+export async function chooseThinking(page: Page, label: string) {
+  await openModels(page);
+  const level = thinkingPicker(page).getByRole("menuitemradio", { name: label, exact: true });
+  await level.click();
+  await expect(level).toHaveAttribute("aria-checked", "true");
+  await closeModels(page);
 }
 
 /** Switches a tool (Web, Files, Shell) in the open access panel and waits until it is stored. */

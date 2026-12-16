@@ -69,7 +69,11 @@ docker compose exec -u brain brain codex login --device-auth
 
 For Claude without an interactive login, put a token from `claude setup-token` in `.env` as
 `CLAUDE_CODE_OAUTH_TOKEN`. API keys go in `.env` too (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
-For local models: `docker compose --profile local up -d` starts Ollama next to the brain.
+For local models: `docker compose --profile local up -d` starts Ollama next to the brain. If Ollama is
+already installed on the machine, use it instead, with the models you pulled and your GPU: set
+`COMPOSE_PROFILES=host-ollama` in `.env`, and the `local` provider's `base_url` in `data/config/config.yaml`
+to `http://ollama.internal:11434/v1`. Two small relays pass it on through a Unix socket, so Ollama stays
+on 127.0.0.1 and no firewall rule is needed. Its models then appear in the model menu.
 
 Subscriptions are used only through the vendors' own unmodified CLIs, which is how Anthropic and OpenAI
 permit personal use. They are for your own use: if other people use your instance, each of them needs

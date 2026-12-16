@@ -219,9 +219,8 @@ export function BrainHud({ onFail, onChat }: { onFail: (e: unknown) => void; onC
         <header className="hud-grid hud-top">
           <nav className="hud-group" style={{ gridColumn: "1" }} aria-label="Views">
             <Mark className="hud-mark" />
-            <span className="hud-bracket">Nav</span>
             <button className="hud-item" onClick={onChat}>
-              Chat,
+              Chat
             </button>
             <button className="hud-item is-active" aria-current="page">
               Brain
@@ -256,7 +255,7 @@ export function BrainHud({ onFail, onChat }: { onFail: (e: unknown) => void; onC
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Hard pity"
+              placeholder="Search notes…"
               aria-label="Search notes"
             />
             {searching && (

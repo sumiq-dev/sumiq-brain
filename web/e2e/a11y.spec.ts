@@ -3,17 +3,20 @@ import {
   approvalCard,
   ask,
   chooseRecipe,
+  closeAccess,
   composer,
   expectNoViolations,
   finished,
   open,
   openAccess,
   openAccounts,
+  openModels,
   send,
   toolCard,
   toolMessage,
   unique,
   userMessages,
+  modelPicker,
 } from "./helpers";
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -30,6 +33,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       await open(page);
       await expectNoViolations(page);
       await openAccess(page);
+      await expectNoViolations(page);
+      await closeAccess(page);
+      await openModels(page);
       await expectNoViolations(page);
     });
 
@@ -70,7 +76,7 @@ test("a chat can be held with the keyboard alone", async ({ page }) => {
   // The controls under the message box come next in the tab order.
   await composer(page).focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByLabel("Model")).toBeFocused();
+  await expect(modelPicker(page)).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.locator(".access-button")).toBeFocused();
   await page.keyboard.press("Enter");

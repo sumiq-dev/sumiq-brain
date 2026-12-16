@@ -36,3 +36,31 @@ services:
     restart: unless-stopped
     volumes:
       - ./data/ollama:/root/.ollama
+
+  # Use the Ollama already installed on this machine, with the models you pulled and your GPU. It listens on
+  # 127.0.0.1 only, which containers can't reach. Two relays pass it on through a Unix socket in a shared
+  # volume, so nothing is opened to the network and no firewall rule is needed: one beside Ollama on the
+  # host, one on the brain's network as "ollama.internal". Turn on with COMPOSE_PROFILES=host-ollama in
+  # .env, and in data/config/config.yaml set the local provider's base_url to http://ollama.internal:11434/v1.
+  ollama-relay:
+    image: alpine/socat:1.8.0.3
+    profiles: ["host-ollama"]
+    network_mode: host
+    restart: unless-stopped
+    command: UNIX-LISTEN:/relay/ollama.sock,fork,unlink-early,mode=600 TCP:127.0.0.1:11434
+    volumes:
+      - ollama-relay:/relay
+  host-ollama:
+    image: alpine/socat:1.8.0.3
+    profiles: ["host-ollama"]
+    restart: unless-stopped
+    networks:
+      default:
+        aliases: [ollama.internal]   # Ollama only answers to local-looking names such as *.internal
+    command: TCP-LISTEN:11434,fork,reuseaddr UNIX-CONNECT:/relay/ollama.sock
+    volumes:
+      - ollama-relay:/relay
+    depends_on: [ollama-relay]
+
+volumes:
+  ollama-relay:

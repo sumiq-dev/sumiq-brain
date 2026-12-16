@@ -10,6 +10,7 @@ import {
   unique,
   userMessages,
   writeNote,
+  modelPicker,
 } from "./helpers";
 
 // A phone: one column, the conversations behind a button in the top bar, and the brain with touch.
@@ -51,7 +52,7 @@ test("a chat on a phone: send a message, open the conversations, start a new one
 
 test("the settings are within reach on a phone", async ({ page }) => {
   await open(page);
-  await expect(page.getByLabel("Model")).toBeVisible();
+  await expect(modelPicker(page)).toBeVisible();
   await page.locator(".access-button").click();
   const panel = page.getByRole("dialog", { name: "Access" });
   await expect(panel).toBeVisible();
