@@ -173,6 +173,41 @@ def test_web_fetch_blocks_private_addresses():
             fetch_url(url)
 
 
+def test_web_search_uses_searxng(vault):
+    from http.server import BaseHTTPRequestHandler
+    api, asked = FakeApi([]), []
+
+    class Searx(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            data = json.dumps({"results": [
+                {"title": "Pity systems", "url": "https://example.com/pity", "content": "Hard pity at 90."},
+                {"title": "Second", "url": "https://example.com/2"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    api.httpd.RequestHandlerClass = Searx
+    try:
+        tb = Toolbox(vault, Recipe("r", "R"), "agent:test", lambda e: None, ApprovalBroker(), searxng_url=api.url)
+        text, err = tb.call("web_search", {"query": "hard pity", "limit": 1})
+    finally:
+        api.close()
+    assert not err and text == "- Pity systems\n  https://example.com/pity\n  Hard pity at 90."
+    assert asked == ["/search?q=hard+pity&format=json"]
+
+
+def test_web_search_follows_the_web_switch(vault):
+    on = Toolbox(vault, Recipe("r", "R"), "agent:test", lambda e: None, ApprovalBroker())
+    off = Toolbox(vault, Recipe("r", "R", web=False), "agent:test", lambda e: None, ApprovalBroker())
+    assert {"web_search", "web_fetch"} <= set(on.tools) and not {"web_search", "web_fetch"} & set(off.tools)
+    text, err = on.call("web_search", {"query": "anything"})  # no search service configured
+    assert err and "not set up" in text
+
+
 def test_events_and_errors_are_reported(vault, tmp_path):
     events = []
     tb = toolbox(vault, recipe(tmp_path), events=events)
@@ -453,6 +488,38 @@ def test_effort_and_access_change(vault, tmp_path, monkeypatch):
     assert any(t.get("type", "").startswith("web_search") for t in second["tools"])  # web switched on
     assert second["messages"][-1]["content"].startswith("[Note from the app: access for this conversation changed.")
     assert any(e["type"] == "notice" for e in events)
+
+
+def test_web_search_for_other_models_follows_the_switch(vault, tmp_path, monkeypatch):
+    """Models without a search of their own get the toolbox's web_search, and only while Web is on."""
+    b = SseApi([openai_sse("one"), openai_sse("two")])
+    try:
+        rt = make_runtime(vault, tmp_path, {"kind": "openai", "base_url": b.url + "/v1", "models": ["qwen3"]},
+                          {"standard": Recipe("standard", "Standard", model="qwen3")})
+        tid = rt.new_thread("standard")["id"]
+        finish(rt.start(tid, "one"))
+        rt.set_options(tid, {"web": False})
+        finish(rt.start(tid, "two"))
+    finally:
+        b.close()
+    on, off = ({t["function"]["name"] for t in r["tools"]} for r in b.requests)
+    assert {"web_search", "web_fetch"} <= on and not {"web_search", "web_fetch"} & off
+
+
+def test_cli_agents_keep_their_own_web_search(vault):
+    from aibrain.harness.chat import CLI_OWN_TOOLS, ToolboxMcp
+    tb = Toolbox(vault, Recipe("r", "R"), "agent:test", lambda e: None, ApprovalBroker())
+    names = {t["name"] for t in ToolboxMcp(tb, CLI_OWN_TOOLS).list_tools()}
+    assert "web_search" not in names and "web_fetch" in names and "search" in names
+
+
+def test_searxng_url_setting_wins_over_env(monkeypatch):
+    from aibrain.harness.cli import searxng_url
+    monkeypatch.delenv("BRAIN_SEARXNG_URL", raising=False)
+    assert searxng_url(Settings.parse({})) is None
+    monkeypatch.setenv("BRAIN_SEARXNG_URL", "http://searxng:8080")
+    assert searxng_url(Settings.parse({})) == "http://searxng:8080"
+    assert searxng_url(Settings.parse({"web": {"searxng_url": "http://mine:8888"}})) == "http://mine:8888"
 
 
 def test_option_validation(vault, tmp_path, monkeypatch):

@@ -352,17 +352,40 @@ class Toolbox:
             _schema({"url": {"type": "string"}, "max_chars": {"type": "integer", "description": "default 20000"}},
                     ["url"]), web_fetch)
 
-        if self.searxng_url:
-            def web_search(args):
-                q = urllib.parse.urlencode({"q": args["query"], "format": "json"})
-                with urllib.request.urlopen(f"{self.searxng_url.rstrip('/')}/search?{q}", timeout=20) as r:
-                    results = json.loads(r.read())["results"][: int(args.get("limit") or 8)]
-                return "\n".join(f"- {x.get('title')}\n  {x.get('url')}\n  {x.get('content', '')[:300]}"
-                                 for x in results) or "no results"
+        def web_search(args):
+            limit = max(1, min(int(args.get("limit") or 8), 20))
+            results = search_web(args["query"], limit, self.searxng_url)
+            return "\n".join(f"- {r['title']}\n  {r['url']}\n  {r['snippet'][:300]}" for r in results) or "no results"
 
-            self.tools["web_search"] = Tool(
-                "web_search", "Search the web. Returns titles, URLs and snippets; use web_fetch to read a page.",
-                _schema({"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]), web_search)
+        self.tools["web_search"] = Tool(
+            "web_search", "Search the web. Returns titles, URLs and snippets; use web_fetch to read a page.",
+            _schema({"query": {"type": "string"}, "limit": {"type": "integer", "description": "default 8, at most 20"}},
+                    ["query"]), web_search)
+
+
+# ---------------------------------------------------------------------- web search
+
+def search_web(query: str, limit: int = 8, searxng_url: str | None = None) -> list[dict]:
+    """Search results as {title, url, snippet} from your own SearXNG, which needs no account or key.
+    This is how models without a search of their own (local, OpenAI-compatible) search the web."""
+    if not query.strip():
+        raise ToolError("the search query is empty")
+    if not searxng_url:
+        raise ToolError("web search is not set up: start the searxng service (docker compose up -d) or set "
+                        "web.searxng_url in the settings. web_fetch still works for a known address.")
+    q = urllib.parse.urlencode({"q": query, "format": "json"})
+    try:
+        with urllib.request.urlopen(f"{searxng_url.rstrip('/')}/search?{q}", timeout=30) as r:
+            results = json.loads(r.read())["results"]
+    except urllib.error.HTTPError as e:
+        hint = ": add json to search.formats in its settings.yml" if e.code == 403 else ""
+        raise ToolError(f"web search failed: HTTP {e.code} from SearXNG{hint}")
+    except OSError as e:
+        raise ToolError(f"web search failed: cannot reach SearXNG at {searxng_url}: {getattr(e, 'reason', e)}")
+    except (ValueError, KeyError, TypeError):
+        raise ToolError("web search failed: SearXNG did not answer with JSON results")
+    return [{"title": x.get("title") or "", "url": x.get("url") or "", "snippet": x.get("content") or ""}
+            for x in results[:limit]]
 
 
 # ----------------------------------------------------------------------- web fetch

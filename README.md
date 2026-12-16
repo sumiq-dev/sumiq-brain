@@ -133,6 +133,13 @@ In the web UI, the controls under the message box change the current conversatio
 - **Thinking:** the model's effort level.
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus Web, Files and Shell toggles.
 
+**Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
+other models (local ones through Ollama, any OpenAI-compatible server) search through a private
+[SearXNG](https://docs.searxng.org) that Docker Compose starts next to the brain: no account, no key,
+and only the brain can reach it. The Web toggle switches search and page reading on or off for the
+conversation. Without Docker, point `web.searxng_url` in the settings (or `BRAIN_SEARXNG_URL`) at a
+SearXNG that has `json` in its `search.formats`.
+
 **Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
 in 3D: the folders around the root, every note near its folder, and the links between notes. Click a
 point to name it and light up its links, **→ Open note** to read it and follow its links, and search to

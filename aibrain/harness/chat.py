@@ -207,15 +207,17 @@ class OpenAIChat(ChatEngine):
 class ToolboxMcp(McpServer):
     """MCP view of a toolbox, so a CLI agent uses the same tools (and approvals) as API agents."""
 
-    def __init__(self, toolbox: Toolbox):
+    def __init__(self, toolbox: Toolbox, hidden: frozenset[str] = frozenset()):
         super().__init__(toolbox.vault, Context(actor=toolbox.ctx.actor), actor_fixed=True)
         self.toolbox = toolbox
+        self.hidden = hidden  # toolbox tools the CLI has its own version of
 
     def list_tools(self):
-        return [{"name": t.name, "description": t.description, "inputSchema": t.schema} for t in self.toolbox.specs()]
+        return [{"name": t.name, "description": t.description, "inputSchema": t.schema}
+                for t in self.toolbox.specs(exclude=self.hidden)]
 
     def has_tool(self, name):
-        return name in self.toolbox.tools
+        return name in self.toolbox.tools and name not in self.hidden
 
     def run_tool(self, name, args):
         return self.toolbox.call(name, args)
@@ -224,8 +226,8 @@ class ToolboxMcp(McpServer):
 class RunMcpServer:
     """A loopback HTTP MCP endpoint that lives for one turn, protected by a random token."""
 
-    def __init__(self, toolbox: Toolbox):
-        mcp, token = ToolboxMcp(toolbox), secrets.token_urlsafe(24)
+    def __init__(self, toolbox: Toolbox, hidden: frozenset[str] = frozenset()):
+        mcp, token = ToolboxMcp(toolbox, hidden), secrets.token_urlsafe(24)
         self.token = token
 
         class Handler(BaseHTTPRequestHandler):
@@ -276,7 +278,7 @@ class ClaudeCodeChat(ChatEngine):
         first = "session_id" not in state
         session = state.setdefault("session_id", str(uuid.uuid4()))
         web = self.toolbox.recipe.web
-        mcp = RunMcpServer(self.toolbox)
+        mcp = RunMcpServer(self.toolbox, CLI_OWN_TOOLS)  # the CLI searches the web itself
         self._builtin_ids: set[str] = set()
         try:
             config = {"mcpServers": {"harness": {"type": "http", "url": mcp.url,
@@ -397,6 +399,9 @@ CODEX_DISABLED = ["shell_tool", "unified_exec", "js_repl", "browser_use", "compu
                   "memories"]
 
 
+CLI_OWN_TOOLS = frozenset({"web_search"})
+
+
 def _toml(value) -> str:
     return json.dumps(value)  # JSON strings and string arrays are valid TOML
 
@@ -416,7 +421,7 @@ class CodexChat(ChatEngine):
         self.workdir.mkdir(parents=True, exist_ok=True)
         thread_id = state.get("codex_thread")
         web = self.toolbox.recipe.web
-        mcp = RunMcpServer(self.toolbox)
+        mcp = RunMcpServer(self.toolbox, CLI_OWN_TOOLS)  # the CLI searches the web itself
         try:
             config = {
                 "mcp_servers.harness.command": _toml(sys.executable),

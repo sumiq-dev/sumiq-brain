@@ -377,7 +377,7 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
   - **File tools:** limited to the workspaces. Symlinks can't escape, and secret files are refused.
   - **`run_command`:** runs in a workspace with secret env vars removed. Each command needs approval unless it's on the allowlist, and an allowlisted command that chains, redirects or substitutes needs approval anyway.
   - **`web_fetch`:** blocks private and loopback addresses, including after redirects.
-  - **`web_search`:** comes from Anthropic's server tool for the Claude API, from Claude Code's built-in tool for the subscription route, and from SearXNG (`web.searxng_url` in the settings) for other models.
+  - **`web_search`:** comes from Anthropic's server tool for the Claude API, from Claude Code's built-in tool for the subscription route, and from SearXNG for all other models (local, OpenAI-compatible). Docker Compose starts a private SearXNG and points the brain at it (`BRAIN_SEARXNG_URL`); `web.searxng_url` in the settings names another one. So every model can search when Web is on.
 - **Approvals:** a risky call blocks until the user decides in the UI or terminal (15-minute timeout, then denied).
 - **Chat engines** stream one turn each and keep the provider's conversation state append-only, so prompt caching keeps working:
   - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback.
