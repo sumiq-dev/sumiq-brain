@@ -1,11 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  ask,
   expectNoViolations,
   fileText,
   newChat,
   noteSheet,
   open,
   openBrain,
+  toolMessage,
   unique,
   vaultFile,
   writeNote,
@@ -86,4 +88,44 @@ test("a run repairs what it can, suggests the rest, and can be taken back", asyn
 
   await page.keyboard.press("Escape");
   await expect(window).toHaveCount(0);
+});
+
+test("a note an agent reached only through search is listed, opens on the map and can be taken off", async ({
+  page,
+}) => {
+  await open(page);
+  const word = unique();
+  const hidden = {
+    path: `areas/hidden-${word}.md`,
+    title: `Hidden ${word}`,
+    summary: "A note that the folders read below do not list.",
+    body: `The word to look for is zebra${word}.`,
+  };
+  await writeNote(page, hidden);
+  await newChat(page);
+  // The agent looks through one folder, gives up, searches, and opens what the search turned up.
+  await ask(
+    page,
+    [
+      toolMessage("read_index", { path: "projects" }),
+      toolMessage("search", { query: `zebra${word}` }),
+      toolMessage("read_note", { name: `hidden-${word}` }),
+    ].join("\n"),
+  );
+
+  await openBrain(page);
+  const window = await openGardener(page);
+  const misses = window.getByRole("region", { name: "Found only by search" });
+  const row = misses.locator("li").filter({ hasText: hidden.title });
+  await expect(row).toContainText(`Searched for “zebra${word}” · once · after looking in projects`);
+  await expectNoViolations(page);
+
+  await row.getByRole("button", { name: hidden.title, exact: true }).click();
+  await expect(window).toHaveCount(0);
+  await expect(noteSheet(page).getByRole("heading", { name: hidden.title })).toBeVisible();
+  await noteSheet(page).getByRole("button", { name: "← To map" }).click();
+
+  await openGardener(page);
+  await row.getByRole("button", { name: `Seen, take ${hidden.title} off the list` }).click();
+  await expect(row).toHaveCount(0);
 });

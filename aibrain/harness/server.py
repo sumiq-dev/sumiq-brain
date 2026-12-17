@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import graph
+from .. import graph, misses
 from ..vault import VaultError
 from . import options
 from .accounts import AccountError
@@ -39,6 +39,10 @@ class Decision(BaseModel):
 
 class LoginCode(BaseModel):
     code: str
+
+
+class Forget(BaseModel):
+    note: str | None = None  # None: all of them
 
 
 SECURITY_HEADERS = {
@@ -235,7 +239,14 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         reports = runtime.gardener.reports()
         for report in reports[:5]:  # the list of changes is read from the vault's history: recent runs only
             report["changes"] = runtime.gardener.changes(report["run"]) if report["changed"] else []
-        return {"running": runtime.gardener.running, "every_hours": runtime.gardener_hours, "reports": reports}
+        return {"running": runtime.gardener.running, "every_hours": runtime.gardener_hours, "reports": reports,
+                "misses": misses.summary(runtime.vault)}
+
+    # The miss log: notes agents reached only through search (see misses.py). Forgetting one is the
+    # user saying "seen it".
+    @app.post("/api/misses/forget", dependencies=api)
+    def forget_misses(body: Forget):
+        return {"forgotten": misses.dismiss(runtime.vault, body.note)}
 
     @app.post("/api/gardener/run", dependencies=api)
     def gardener_run():

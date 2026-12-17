@@ -96,6 +96,16 @@ def seed(vault_path: Path) -> None:
         for path, title, summary, text in NOTES:
             call(vault, "write_note", {"path": path, "title": title, "summary": summary,
                                        "body": body or text, "type": "person" if path.startswith("people/") else "note"}, ctx)
+    # Notes an agent reached only through search, for the list in the Gardener window: one it searched
+    # for twice after looking through the folders, one where it searched straight away.
+    for indexes, query, name in (((".", "projects", "projects/atlas"), "pricing advisor", "jonas-weber"),
+                                 ((".", "topics"), "who knows about sales", "jonas-weber"),
+                                 ((), "screens after eleven", "health")):
+        asking = Context(actor="agent:navigator")
+        for path in indexes:
+            call(vault, "read_index", {"path": path}, asking)
+        call(vault, "search", {"query": query}, asking)
+        call(vault, "read_note", {"name": name}, asking)
 
 
 def main() -> int:

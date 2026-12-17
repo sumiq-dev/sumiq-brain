@@ -203,6 +203,12 @@ is running (`gardener: {every_hours: 24}` in the settings, `0` for only on deman
 as `brain garden` (`--dry-run` says what a run would do). It can't yet move folders, so an index that is
 too long because of its subfolders, or a month of more than 50 saved conversations, is only reported.
 
+The same window lists what was **found only by search**: notes an agent opened because a search turned
+them up, when no folder index or link it had read led there. Each shows the search words, how often,
+and where the agent had looked, so you can see where a summary or a folder falls short. It is recorded
+by the tools themselves, for the chat, `brain ask` and outside clients alike; nothing in the brain is
+changed because of it, and **Seen** takes a note off the list (`brain misses` prints it).
+
 **Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
 in 3D: the folders around the root, every note near its folder, and the links between notes. Click a
 point to name it and light up its links, **→ Open note** to read it and follow its links, and search to
@@ -235,6 +241,7 @@ brain ask "..." --vault ~/my-brain
 brain check ~/my-brain                         # broken links, stale indexes, …
 brain refresh ~/my-brain                       # regenerate indexes after editing in Obsidian
 brain garden --vault ~/my-brain --dry-run      # what the gardener would tidy; without --dry-run it does
+brain misses --vault ~/my-brain                # notes agents reached only through search, not by navigating
 ```
 
 ## Tools

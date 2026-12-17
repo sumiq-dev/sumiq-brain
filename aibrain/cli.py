@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -86,6 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--provider", help="override the configured provider")
     p.add_argument("--model", help="override the configured model")
     p.add_argument("--dry-run", action="store_true", help="only say what a run would do")
+
+    p = sub.add_parser("misses", help="list the notes agents reached only through search, not by navigating")
+    p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
+    p.add_argument("--json", action="store_true", help="print the list as JSON")
+    p.add_argument("--forget", metavar="NOTE", help="forget the misses of one note (name or path), or 'all'")
 
     p = sub.add_parser("chat", help="chat with an agent in the terminal (keeps the conversation)")
     p.add_argument("message")
@@ -177,6 +183,27 @@ def main(argv: list[str] | None = None) -> int:
             if not outcomes:
                 print("nothing to file")
             return 1 if any(o.status in ("failed", "incomplete") for o in outcomes) else 0
+
+        elif args.command == "misses":
+            from . import misses
+            vault = Vault(args.vault)
+            if args.forget:
+                gone = misses.dismiss(vault, None if args.forget == "all" else vault.resolve(args.forget))
+                print(f"forgot {gone} miss(es)")
+                return 0
+            rows = misses.summary(vault)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=1))
+                return 0
+            for row in rows:
+                times = f"{row['count']}x" + ("" if row["navigated"] == row["count"]
+                                              else f" ({row['navigated']} after navigating)")
+                print(f"{times:<6} {row['note']}: searched for " + ", ".join(f'"{q}"' for q in row["queries"]))
+                if row["tried"]:
+                    print(f"       after reading {', '.join(row['tried'])}")
+            if not rows:
+                print("no misses: nothing was reached only through search")
+            return 0
 
         elif args.command == "garden":
             from .gardener import Gardener
