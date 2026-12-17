@@ -112,11 +112,12 @@ ROLES = {
 
 def run_agent(role_name: str, prompt: str, vault: Vault, settings: Settings,
               provider: str | None = None, model: str | None = None,
-              import_roots: list[Path] | None = None, job: str = "") -> Result:
+              import_roots: list[Path] | None = None, job: str = "", trace: Path | None = None) -> Result:
     role = ROLES[role_name]
     spec = settings.agent(role_name, provider, model)
     system = role.system.format(conventions=vault.conventions()) if "{conventions}" in role.system else role.system
-    task = Task(role=role_name, system=system, prompt=prompt, tools=role.tools, job=job)
+    task = Task(role=role_name, system=system, prompt=prompt, tools=role.tools, job=job,
+                trace=str(trace) if trace else "")
     result = engine_for(spec, vault, import_roots).run(task)
     result.provider = spec.provider.name
     result.model = result.model or spec.model or ""
