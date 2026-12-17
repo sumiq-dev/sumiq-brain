@@ -89,6 +89,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="override the configured model")
     p.add_argument("--dry-run", action="store_true", help="only say what a run would do")
 
+    p = sub.add_parser("connect", help="give the app access to folders on this machine (the connector)")
+    p.add_argument("url", nargs="?", help="the app's address, e.g. http://localhost:3000")
+    p.add_argument("--code", help="the one-time code the app shows under Manage projects, Connect a computer")
+    p.add_argument("--name", help="what the app calls this machine (default: its host name)")
+    p.add_argument("--only", action="append", type=Path, default=[],
+                   help="share only this folder with the app (repeatable); default: every folder you can open")
+    p.add_argument("--background", action="store_true",
+                   help="keep it connected without a terminal: started now and at every login")
+    p.add_argument("--stop", action="store_true", help="stop the background connector, also at login")
+    p.add_argument("--forget", action="store_true", help="forget this machine's connection")
+
     p = sub.add_parser("questions", help="measure navigation: put your test questions to the navigator and "
                                          "count the reads it takes to reach the right note")
     p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
@@ -196,6 +207,10 @@ def main(argv: list[str] | None = None) -> int:
             if not outcomes:
                 print("nothing to file")
             return 1 if any(o.status in ("failed", "incomplete") for o in outcomes) else 0
+
+        elif args.command == "connect":
+            from .connector import main as connect
+            return connect(args.url, args.code, args.name, args.only, args.forget, args.background, args.stop)
 
         elif args.command == "questions":
             from . import questions

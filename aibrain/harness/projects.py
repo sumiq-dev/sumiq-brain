@@ -1,14 +1,16 @@
 """Projects: code an agent works on, each with its own folder and its own place in the brain.
 
-A project is a folder under the workspaces root (a repository, usually) plus the brain folder
-projects/<id>. A conversation in a project can read, change and run things in that one folder and
+A project is a folder of code (a repository, usually) plus the brain folder projects/<id>. The folder
+lies in the workspaces root, where new and cloned projects are made, or anywhere inside the other
+folders the app was given (`roots`), or on a machine of the user's that runs the connector
+(`machine`, see connectors.py): then every look at the folder is an operation that machine carries out. A conversation in a project can read, change and run things in that one folder and
 nowhere else, so several projects stay apart. What keeps the agent from getting lost in the code is
 the project's code map: a note in the brain that says what the project is, how to run it and where
 things are, one line per folder and key file. An agent writes it by reading the project (see
 Runtime.map_project); every conversation in the project starts with it.
 
-Which folders are projects is kept in <config dir>/projects.yaml, with paths relative to the root:
-the brain itself never holds machine paths.
+Which folders are projects is kept in <config dir>/projects.yaml (paths relative to the workspaces
+root, or absolute for folders elsewhere): the brain itself never holds machine paths.
 """
 
 from __future__ import annotations
@@ -18,7 +20,6 @@ import os
 import re
 import subprocess
 import threading
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -26,12 +27,12 @@ import yaml
 
 from .. import tools as brain_tools
 from ..vault import Vault, VaultError
+from .connectors import Connectors
+from .files import FilesError, LocalFiles, survey  # noqa: F401  (survey: also used by the tests)
 from .recipes import ID_RE, Recipe
 
 RECIPE_PREFIX = "project-"
 URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~%/+-]+$")
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "out", "target",
-             ".next", ".cache", ".idea", ".vscode", "coverage", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 MAP_CHARS = 8000   # of the code map, put in front of every conversation in the project
 SHELL_ALLOW = ["git status", "git diff", "git log", "git branch", "git show"]
 
@@ -44,7 +45,8 @@ class ProjectError(ValueError):
 class Project:
     id: str                 # lowercase kebab-case; the brain folder is projects/<id>
     name: str
-    folder: Path            # absolute, inside the workspaces root
+    folder: Path            # absolute: inside one of the roots, or a path on `machine`
+    machine: str | None = None  # the connected machine the folder is on (None: where the app runs)
     mapped: dict = field(default_factory=dict)  # the last mapping: {"at", "commit", "thread"}
 
     @property
@@ -60,66 +62,36 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
-def _git(folder: Path, *args: str, timeout: float = 15.0) -> str | None:
-    """Output of a git command in `folder`, or None when it isn't a repository (or git fails). A folder
-    that merely lies inside some other repository is not one: git would answer for the outer one."""
-    if args[0] != "init" and not (folder / ".git").exists():
-        return None
-    try:
-        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return done.stdout.strip() if done.returncode == 0 else None
-
-
-def _files(folder: Path, limit: int = 20_000) -> list[str]:
-    """The project's files, as git knows them (so ignored files stay out), else by walking the folder."""
-    listed = _git(folder, "ls-files", "--cached", "--others", "--exclude-standard")
-    if listed is not None:
-        return [line for line in listed.splitlines() if line][:limit]
-    out: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(folder):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
-        for name in sorted(filenames):
-            out.append((Path(dirpath) / name).relative_to(folder).as_posix())
-            if len(out) >= limit:
-                return out
-    return out
-
-
-def survey(folder: Path, depth: int = 3, max_lines: int = 160) -> str:
-    """The shape of a project in a few lines: its top-level files, and its folders down to `depth`
-    with the number of files in each. What the mapping agent starts from, at no model cost."""
-    files = _files(folder)
-    if not files:
-        return "(no files yet)"
-    counts: Counter[str] = Counter()
-    top: list[str] = []
-    for f in files:
-        parts = PurePosixPath(f).parts
-        if len(parts) == 1:
-            top.append(f)
-        for n in range(1, min(len(parts), depth + 1)):
-            counts["/".join(parts[:n])] += 1
-    lines = [f"{len(files)} files"]
-    lines += [f"  {name}" for name in sorted(top)[:40]]
-    if len(top) > 40:
-        lines.append(f"  … and {len(top) - 40} more files at the top")
-    for path in sorted(counts):
-        level = path.count("/")
-        lines.append(f"{'  ' * (level + 1)}{PurePosixPath(path).name}/ ({counts[path]} files)")
-    if len(lines) > max_lines:
-        lines = lines[:max_lines] + [f"  … {len(lines) - max_lines} more folders (use fs_list to see them)"]
-    return "\n".join(lines)
-
-
 class Projects:
-    def __init__(self, vault: Vault, root: Path, file: Path):
+    def __init__(self, vault: Vault, root: Path, file: Path, roots: list[Path] | None = None,
+                 connectors: Connectors | None = None):
         self.vault = vault
-        self.root = root.expanduser().resolve()
+        self.connectors = connectors or Connectors(file.with_name("connectors.json"))
+        self.local = LocalFiles()
+        self.root = root.expanduser().resolve()   # the workspaces root: new and cloned projects go here
+        # Every folder a project may lie in: the workspaces root and the other folders the app was given.
+        self.roots = [self.root]
+        for extra in roots or []:
+            extra = Path(extra).expanduser().resolve()
+            if extra not in self.roots and extra.is_dir():
+                self.roots.append(extra)
         self.file = file
         self._lock = threading.RLock()
+
+    def _inside(self, folder: Path) -> bool:
+        """Whether a folder may be a project: below one of the roots, not a root itself."""
+        return any(folder != root and folder.is_relative_to(root) for root in self.roots)
+
+    def files(self, machine: str | None):
+        """Where to do file and command work for a folder: here, or on the machine it is on."""
+        return self.connectors.files(machine) if machine else self.local
+
+    def _repo(self, project: Project, since: str | None = None) -> dict:
+        """The project's folder at a glance (files.op_repo). A machine that isn't connected: `offline`."""
+        try:
+            return self.files(project.machine).call("repo", {"folder": str(project.folder), "since": since})
+        except FilesError as e:
+            return {"missing": False, "offline": True, "git": False, "problem": str(e)}
 
     # ------------------------------------------------------------------ registry
 
@@ -144,11 +116,15 @@ class Projects:
             for pid, entry in self._read().items():
                 if not isinstance(entry, dict) or not ID_RE.match(str(pid)):
                     continue
-                folder = (self.root / str(entry.get("folder") or pid)).resolve()
-                if folder == self.root or not folder.is_relative_to(self.root):
-                    continue  # a hand-edited entry that points outside the root: not a project
+                machine = str(entry["machine"]) if entry.get("machine") else None
+                if machine:  # a path on that machine, taken as it is written
+                    folder = Path(str(entry.get("folder") or ""))
+                else:
+                    folder = (self.root / str(entry.get("folder") or pid)).resolve()  # an absolute entry stays as it is
+                    if not self._inside(folder):
+                        continue  # points outside the folders the app was given: not a project
                 mapped = entry.get("mapped") if isinstance(entry.get("mapped"), dict) else {}
-                out.append(Project(str(pid), str(entry.get("name") or pid), folder, mapped))
+                out.append(Project(str(pid), str(entry.get("name") or pid), folder, machine, mapped))
             return sorted(out, key=lambda p: p.name.lower())
 
     def get(self, pid: str) -> Project:
@@ -159,17 +135,35 @@ class Projects:
 
     def unused_folders(self) -> list[str]:
         """Folders in the workspaces root that aren't projects yet."""
-        taken = {p.folder for p in self.list()}
+        taken = {p.folder for p in self.list() if not p.machine}
         try:
             children = sorted(self.root.iterdir())
         except OSError:
             return []
         return [c.name for c in children if c.is_dir() and not c.name.startswith(".") and c.resolve() not in taken]
 
-    def add(self, name: str, folder: str | None = None, git_url: str | None = None) -> Project:
-        """Make a project of an existing folder in the root, of a repository cloned from `git_url`, or
+    def browse(self, path: str | None = None, machine: str | None = None) -> dict:
+        """The folders in `path`, for picking a project's folder in the web UI. Here, only what lies
+        inside the roots can be looked at; on a connected machine, whatever its user can open (or what
+        its connector was limited to). Without a path: where to start."""
+        taken = {str(p.folder): p.name for p in self.list() if p.machine == machine}
+        try:
+            found = self.files(machine).call("browse", {"path": path or None,
+                                                        **({} if machine else {"within": [str(r) for r in self.roots]})})
+        except FilesError as e:
+            raise ProjectError(str(e))
+        for entry in [found, *found["folders"]]:
+            entry["project"] = taken.get(str(entry.get("path")))
+        return found
+
+    def add(self, name: str, folder: str | None = None, git_url: str | None = None,
+            machine: str | None = None) -> Project:
+        """Make a project of an existing folder (in the workspaces root by name, anywhere inside the
+        roots by its full path, or on a connected `machine`), of a repository cloned from `git_url`, or
         (neither given) of a new empty repository."""
         name = " ".join(str(name or "").split())
+        if machine:
+            return self._add_on_machine(name, folder, machine)
         pid = slug(name)
         if not pid or not ID_RE.match(pid):
             raise ProjectError("a project needs a name with letters or digits")
@@ -187,19 +181,45 @@ class Projects:
                 self.root.mkdir(parents=True, exist_ok=True)
                 self._clone(git_url, target)
             elif folder:
-                target = (self.root / folder).resolve()
-                if target == self.root or not target.is_relative_to(self.root) or not target.is_dir():
-                    raise ProjectError(f"'{folder}' is not a folder in {self.root}")
-                if any(p.folder == target for p in self.list()):
+                target = (self.root / Path(folder).expanduser()).resolve()
+                if not self._inside(target) or not target.is_dir():
+                    raise ProjectError(f"'{folder}' is not a folder in {', '.join(map(str, self.roots))}")
+                if any(p.folder == target and not p.machine for p in self.list()):
                     raise ProjectError(f"'{folder}' is a project already")
             else:
                 target = self.root / pid
                 if target.exists():
                     raise ProjectError(f"the folder {target} exists already: add it as a folder instead")
                 target.mkdir(parents=True)
-                _git(target, "init", "-q")
+                subprocess.run(["git", "-C", str(target), "init", "-q"], capture_output=True)
             self._brain_folder(pid, name)
-            data[pid] = {"name": name, "folder": target.relative_to(self.root).as_posix()}
+            data[pid] = {"name": name, "folder": target.relative_to(self.root).as_posix()
+                         if target.is_relative_to(self.root) else str(target)}
+            self._write(data)
+            return self.get(pid)
+
+    def _add_on_machine(self, name: str, folder: str | None, machine: str) -> Project:
+        if not self.connectors.known(machine):
+            raise ProjectError("that computer is not connected to the app")
+        if not folder:
+            raise ProjectError("pick the folder on that computer")
+        try:
+            repo = self.connectors.files(machine).call("repo", {"folder": folder})
+        except FilesError as e:
+            raise ProjectError(str(e))
+        if repo.get("missing"):
+            raise ProjectError(f"'{folder}' is not a folder on {self.connectors.name(machine)}")
+        pid = slug(name)
+        if not pid or not ID_RE.match(pid):
+            raise ProjectError("a project needs a name with letters or digits")
+        with self._lock:
+            data = self._read()
+            if pid in data:
+                raise ProjectError(f"there is a project '{pid}' already")
+            if any(p.machine == machine and str(p.folder) == folder for p in self.list()):
+                raise ProjectError(f"'{folder}' is a project already")
+            self._brain_folder(pid, name)
+            data[pid] = {"name": name, "folder": folder, "machine": machine}
             self._write(data)
             return self.get(pid)
 
@@ -248,7 +268,7 @@ class Projects:
                 return
             project = self.get(pid)
             data[pid]["mapped"] = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                                   "commit": _git(project.folder, "rev-parse", "HEAD"), "thread": thread}
+                                   "commit": self._repo(project).get("commit"), "thread": thread}
             self._write(data)
 
     # -------------------------------------------------------------- what is shown
@@ -258,37 +278,60 @@ class Projects:
 
     def status(self, project: Project) -> dict:
         """What the Projects window shows for one project."""
-        missing = not project.folder.is_dir()
-        commit = None if missing else _git(project.folder, "rev-parse", "HEAD")
-        behind = None
-        mapped_commit = project.mapped.get("commit")
-        if commit and mapped_commit and self.has_map(project):
-            count = _git(project.folder, "rev-list", "--count", f"{mapped_commit}..HEAD")
-            behind = int(count) if count and count.isdigit() else None
-        dirty = None if missing else _git(project.folder, "status", "--porcelain")
-        return {"id": project.id, "name": project.name, "folder": str(project.folder), "missing": missing,
+        mapped = self.has_map(project)
+        repo = self._repo(project, project.mapped.get("commit") if mapped else None)
+        return {"id": project.id, "name": project.name, "folder": str(project.folder),
+                "machine": project.machine,
+                "machine_name": self.connectors.name(project.machine) if project.machine else None,
+                "offline": bool(repo.get("offline")), "missing": bool(repo.get("missing")),
+                "remote": repo.get("remote"),
                 "recipe": RECIPE_PREFIX + project.id, "brain_folder": project.brain_folder,
-                "git": not missing and (project.folder / ".git").exists(),
-                "branch": None if missing else _git(project.folder, "branch", "--show-current") or None,
-                "changed_files": len(dirty.splitlines()) if dirty is not None else None,
-                "map": project.map_note if self.has_map(project) else None,
-                "mapped_at": project.mapped.get("at") if self.has_map(project) else None,
+                "git": bool(repo.get("git")), "branch": repo.get("branch"),
+                "changed_files": repo.get("changed_files"),
+                "map": project.map_note if mapped else None,
+                "mapped_at": project.mapped.get("at") if mapped else None,
                 "map_thread": project.mapped.get("thread"),
-                "commits_since_map": behind}
+                "commits_since_map": repo.get("commits_since") if mapped else None}
 
     def recipe(self, project: Project) -> Recipe:
         """The agent setup of a conversation in this project: its folder and nothing else."""
+        where = f" on {self.connectors.name(project.machine)}" if project.machine else ""
         return Recipe(id=RECIPE_PREFIX + project.id, name=project.name,
-                      description=f"Works on the {project.name} project in {project.folder}.",
+                      description=f"Works on the {project.name} project in {project.folder}{where}.",
                       files=True, shell=True, web=True, workspaces=[project.folder],
-                      shell_allow=list(SHELL_ALLOW), approve_writes=True, project=project.id)
+                      shell_allow=list(SHELL_ALLOW), approve_writes=True, project=project.id,
+                      machine=project.machine)
 
-    def context(self, project: Project) -> str:
-        """What every conversation in the project is told at its start, code map included."""
-        head = (f"You are working on the project \"{project.name}\". Its files are in {project.folder}: that is "
-                "the only folder you can read, change or run commands in.\n"
-                f"What is known about this project is in the brain under {project.brain_folder}: its code map, "
-                "decisions and conventions. Write what is worth remembering about the project there. ")
+    def context(self, project: Project, git: dict | None = None) -> str:
+        """What every conversation in the project is told at its start, code map included. `git`: who
+        commits are made as and whether GitHub is signed in (Accounts.git_identity), for projects here."""
+        head = f"You are working on the project \"{project.name}\". "
+        if project.machine:
+            about = self.connectors.machine(project.machine)
+            system = f", which runs {about['system']}" if about.get("system") else ""
+            shell = f" Commands run there in {about['shell']}." if about.get("shell") else ""
+            head += (f"Its files are on the user's computer \"{self.connectors.name(project.machine)}\"{system}, in "
+                     f"{project.folder}: that is the only folder you can read, change or run commands in.{shell}\n")
+        else:
+            head += (f"Its files are in {project.folder}: that is the only folder you can read, change or run "
+                     "commands in.\n")
+        repo = self._repo(project)
+        if repo.get("git"):
+            branch, remote = repo.get("branch"), repo.get("remote")
+            head += (f"It is a git repository{f' on branch {branch}' if branch else ''}"
+                     f"{f', with the remote {remote}' if remote else ', with no remote'}. Use git with run_command: "
+                     "commit when a piece of work is done and the user wants it kept, pull and push when they ask. "
+                     "Write commit messages that say what changed and why, and never add yourself as author or "
+                     "co-author. ")
+            if project.machine:
+                head += "Git there uses that computer's own sign-in, as when the user runs it.\n"
+            elif git is not None and remote and "github.com" in remote:
+                head += ("GitHub is signed in, so pull and push work.\n" if git.get("github") else
+                         "GitHub is not signed in: pull and push will fail until the user signs in under Accounts.\n")
+            else:
+                head += "\n"
+        head += (f"What is known about this project is in the brain under {project.brain_folder}: its code map, "
+                 "decisions and conventions. Write what is worth remembering about the project there. ")
         with self.vault.lock:
             if not self.has_map(project):
                 return head + ("\nThis project has no code map yet, so find your way with fs_list and fs_search. "
@@ -305,17 +348,21 @@ class Projects:
     def map_prompt(self, project: Project) -> str:
         """The task of a mapping run (the first message of its conversation)."""
         stem = PurePosixPath(project.map_note).stem
+        files = self.files(project.machine)
+        try:
+            shape = files.call("survey", {"folder": str(project.folder)})
+            mapped_commit = project.mapped.get("commit")
+            stat = files.call("changed_since", {"folder": str(project.folder), "since": mapped_commit}) \
+                if self.has_map(project) and mapped_commit else ""
+        except FilesError as e:
+            raise ProjectError(str(e))
         changed = ""
-        mapped_commit = project.mapped.get("commit")
-        if self.has_map(project) and mapped_commit:
-            stat = _git(project.folder, "diff", "--stat", f"{mapped_commit}..HEAD")
-            if stat:
-                lines = stat.splitlines()
-                changed = ("\n\nThe map exists. Since it was written these files changed (bring the map up to "
-                           "date for them, and check the rest still holds):\n" + "\n".join(lines[-60:]))
+        if stat:
+            changed = ("\n\nThe map exists. Since it was written these files changed (bring the map up to "
+                       "date for them, and check the rest still holds):\n" + "\n".join(stat.splitlines()[-60:]))
         exists = ("The note exists already: read it, then correct it with edit_note, or replace it with write_note "
                   "at the same path." if self.has_map(project) else "")
-        return MAP_TASK.format(name=project.name, folder=project.folder, survey=survey(project.folder),
+        return MAP_TASK.format(name=project.name, folder=project.folder, survey=shape,
                                path=project.map_note, stem=stem, brain=project.brain_folder, id=project.id,
                                exists=exists, changed=changed).strip()
 

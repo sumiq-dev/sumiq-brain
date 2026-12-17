@@ -175,10 +175,12 @@ def main() -> int:
         os.environ.pop(name, None)
     os.environ.update({"BRAIN_HARNESS_DIR": str(paths["harness"]), "BRAIN_RECIPES": str(paths["config"] / "recipes"),
                        "BRAIN_WEB_DIR": str(server.WEB / "out"), "E2E_CLI_STATE": str(paths["cli"]),
-                       "BRAIN_SEARXNG_URL": f"http://127.0.0.1:{search.server_port}"})
+                       "BRAIN_SEARXNG_URL": f"http://127.0.0.1:{search.server_port}",
+                       "GIT_CONFIG_GLOBAL": str(paths["cli"] / "gitconfig")})
     from aibrain.cli import main as brain
 
     print(f"preview: http://127.0.0.1:{args.port}/?view=brain", file=sys.stderr, flush=True)
+    server.connect_machine(args.port, None, paths["code"], name="Sample laptop")
     return brain(["harness", "--vault", str(paths["vault"]), "--config", str(paths["config"] / "config.yaml"),
                   "--host", "127.0.0.1", "--port", str(args.port)])
 

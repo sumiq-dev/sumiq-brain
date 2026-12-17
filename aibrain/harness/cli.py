@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..settings import Settings
 from ..vault import Vault
+from .connectors import Connectors
 from .projects import Projects
 from .recipes import load_recipes
 from .runtime import Runtime
@@ -41,9 +42,19 @@ def workspaces_root(settings: Settings) -> Path:
     return Path(root).expanduser() if root else harness_dir() / "workspaces"
 
 
+def project_roots(settings: Settings) -> list[Path]:
+    """Other folders, where the app itself runs, that projects may lie in: projects.roots in the settings.
+    (Folders on a user's machine are reached through the connector instead.)"""
+    conf = settings.extras.get("projects") or {}
+    listed = conf.get("roots") if isinstance(conf, dict) else None
+    return [Path(str(r)) for r in listed] if isinstance(listed, list) else []
+
+
 def runtime_for(vault: Vault, settings: Settings) -> Runtime:
     data = harness_dir()
-    projects = Projects(vault, workspaces_root(settings), recipes_dir(settings).parent / "projects.yaml")
+    config = recipes_dir(settings).parent
+    projects = Projects(vault, workspaces_root(settings), config / "projects.yaml", project_roots(settings),
+                        Connectors(config / "connectors.json"))
     return Runtime(vault, settings, load_recipes(recipes_dir(settings)), Store(data / "harness.db"), data,
                    searxng_url=searxng_url(settings), projects=projects)
 

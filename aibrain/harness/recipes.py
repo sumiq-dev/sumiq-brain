@@ -38,6 +38,7 @@ class Recipe:
     approve_writes: bool = True     # file writes need approval
     save: str | None = None         # always | ask | never: overrides conversations.save for this recipe
     project: str | None = None      # the project this setup belongs to (made by projects.py, not written by hand)
+    machine: str | None = None      # the connected machine the workspaces are on (None: where the app runs)
 
     @classmethod
     def from_dict(cls, recipe_id: str, data: dict) -> "Recipe":
@@ -69,7 +70,8 @@ class Recipe:
         return {"id": self.id, "name": self.name, "description": self.description,
                 "provider": self.provider, "model": self.model,
                 "tools": {"brain": True, "files": self.files, "shell": self.shell, "web": self.web},
-                "workspaces": [str(p) for p in self.workspaces], "project": self.project}
+                "workspaces": [str(p) for p in self.workspaces], "project": self.project,
+                "machine": self.machine}
 
 
 def standard_recipe() -> Recipe:

@@ -4,6 +4,8 @@ import {
   answers,
   approvalCard,
   approveCodexDevice,
+  approveGithubDevice,
+  expectNoViolations,
   ask,
   chooseModel,
   chooseRecipe,
@@ -38,7 +40,8 @@ const SIGNED_OUT = "not signed in: open Accounts";
 test.beforeAll(async ({ baseURL }) => {
   // Start signed out, also when a failed run is tried again.
   const api = await playwrightRequest.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${TOKEN}` } });
-  for (const kind of ["claude", "codex"]) expect((await api.post(`/api/accounts/${kind}/logout`)).ok()).toBe(true);
+  for (const kind of ["claude", "codex", "github"])
+    expect((await api.post(`/api/accounts/${kind}/logout`)).ok()).toBe(true);
   await api.dispose();
 });
 
@@ -295,4 +298,43 @@ test("signing out asks first, then the models are unavailable and open conversat
   page.once("dialog", (confirm) => void confirm.accept());
   await account(again, "ChatGPT subscription").getByRole("button", { name: "Sign out" }).click();
   await expect(account(again, "ChatGPT subscription")).toContainText("Not signed in");
+});
+
+test("GitHub: sign in with a one-time code, so agents can pull and push", async ({ page }) => {
+  await open(page);
+  // Before: the Projects window says pulling and pushing needs a sign-in.
+  await page.getByRole("button", { name: "Manage projects" }).click();
+  const projects = page.getByRole("dialog", { name: "Projects" });
+  await expect(projects).toContainText("GitHub is not signed in: sign in under Accounts so agents can pull and push.");
+  await projects.getByRole("button", { name: "Close" }).click();
+
+  const dialog = await openAccounts(page);
+  const github = account(dialog, "GitHub");
+  await expect(github).toContainText("Not signed in");
+  await github.getByRole("button", { name: "Sign in" }).click();
+  await expect(github.getByRole("link", { name: "https://github.example/login/device" })).toHaveAttribute(
+    "target",
+    "_blank",
+  );
+  await expect(github).toContainText("Open GitHub's sign-in page:");
+  await expect(github.locator(".user-code")).toHaveText("WXYZ-1234");
+  await expectNoViolations(page);
+
+  approveGithubDevice(); // the user enters the code on GitHub's page
+  await expect(github).toContainText("Signed in.");
+  await expect(github).toContainText("Signed in · octo-dev");
+  await closeAccounts(page);
+
+  // Commits carry the account's name from now on, and the Projects window says so.
+  await page.getByRole("button", { name: "Manage projects" }).click();
+  await expect(projects).toContainText("Commits are made as Octo Dev. GitHub is signed in: agents can pull and push.");
+  await projects.getByRole("button", { name: "Close" }).click();
+
+  await openAccounts(page);
+  page.once("dialog", (confirm) => {
+    expect(confirm.message()).toContain("Sign out of GitHub?");
+    confirm.accept();
+  });
+  await github.getByRole("button", { name: "Sign out" }).click();
+  await expect(github).toContainText("Not signed in");
 });

@@ -1,10 +1,14 @@
-"""Sign in to the subscription CLIs (Claude Code, Codex) from the web UI.
+"""Sign in to the subscription CLIs (Claude Code, Codex) and to GitHub from the web UI.
 
 The CLIs run their own, unmodified sign-in flows; this module only starts them and shows the user
 what they print. Codex uses device sign-in (open OpenAI's page, enter a code there); nothing passes
 through this app. Claude shows Anthropic's sign-in page, and the code Anthropic displays afterwards
 is handed straight to the waiting CLI's input. It is never stored or logged. The CLIs keep their
 credentials in their own config folders, as they always do.
+
+GitHub is what lets agents pull and push in a project. The GitHub CLI (`gh`) runs its device sign-in:
+the user enters a one-time code on github.com. Afterwards git is set up to use that sign-in for
+github.com, also for repositories that were cloned over SSH, and commits get the account's name.
 """
 
 from __future__ import annotations
@@ -30,7 +34,12 @@ STATUS_TTL = 20.0
 ACCOUNTS = {
     "claude": {"label": "Claude subscription", "binary": "claude", "provider_kind": "claude_code"},
     "codex": {"label": "ChatGPT subscription", "binary": "codex", "provider_kind": "codex"},
+    "github": {"label": "GitHub", "binary": "gh", "provider_kind": None},
 }
+GITHUB_ACCOUNT_RE = re.compile(r"Logged in to github\.com (?:account|as) (\S+)")
+# Remotes written for SSH (git@github.com:owner/repo) are fetched and pushed over https with the
+# sign-in instead: the container has no SSH keys, and should not have them.
+GITHUB_SSH_FORMS = ("git@github.com:", "ssh://git@github.com/")
 
 
 class AccountError(ValueError):
@@ -93,7 +102,16 @@ class Accounts:
         if cli:
             info["installed"] = True
             try:
-                if kind == "claude":
+                if kind == "github":
+                    token = subprocess.run([cli, "auth", "token", "--hostname", "github.com"],
+                                           capture_output=True, text=True, timeout=20)
+                    info["signed_in"] = token.returncode == 0 and bool(token.stdout.strip())
+                    if info["signed_in"]:
+                        p = subprocess.run([cli, "auth", "status", "--hostname", "github.com"],
+                                           capture_output=True, text=True, timeout=20)
+                        account = GITHUB_ACCOUNT_RE.search(ANSI_RE.sub("", p.stdout + p.stderr))
+                        info["detail"] = account.group(1) if account else None
+                elif kind == "claude":
                     p = subprocess.run([cli, "auth", "status"], capture_output=True, text=True, timeout=20)
                     data = json.loads(p.stdout) if p.stdout.strip().startswith("{") else {}
                     info["signed_in"] = bool(data.get("loggedIn"))
@@ -126,7 +144,10 @@ class Accounts:
                     return login  # one sign-in per account at a time
             login = Login(uuid.uuid4().hex[:12], kind)
             self.logins[login.id] = login
-        cmd = [cli, "auth", "login", "--claudeai"] if kind == "claude" else [cli, "login", "--device-auth"]
+        cmd = {"claude": [cli, "auth", "login", "--claudeai"], "codex": [cli, "login", "--device-auth"],
+               # The token is kept in a file in the CLI's config folder: a container has no keyring.
+               "github": [cli, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web",
+                          "--insecure-storage"]}[kind]
         login.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       text=True, env={**os.environ, "BROWSER": "true", "NO_COLOR": "1"},
                                       start_new_session=True)  # own process group: stop helpers too
@@ -171,6 +192,8 @@ class Accounts:
         self.status(login.kind, fresh=True)
         signed_in = self._status[login.kind][1]["signed_in"]
         if proc.returncode == 0 and signed_in:
+            if login.kind == "github":
+                self._setup_git()
             login.status, login.message = "done", "Signed in."
         else:
             login.status = "failed"
@@ -185,7 +208,13 @@ class Accounts:
         url = URL_RE.search(line)
         if url and not login.url:
             login.url = url.group(0).rstrip(".,)")
-        if login.kind == "codex":
+        if login.kind == "github":  # the code comes first, the page after it
+            code = DEVICE_CODE_RE.search(line)
+            if code and not login.user_code:
+                login.user_code = code.group(0)
+            if login.url and login.user_code:
+                login.status = "waiting"
+        elif login.kind == "codex":
             code = DEVICE_CODE_RE.search(line)
             if code and login.url and not login.user_code:
                 login.user_code = code.group(0)
@@ -236,6 +265,48 @@ class Accounts:
         cli = self.cli(kind)
         if not cli:
             raise AccountError(f"the {ACCOUNTS[kind]['binary']} CLI is not installed")
-        cmd = [cli, "auth", "logout"] if kind == "claude" else [cli, "logout"]
+        cmd = {"claude": [cli, "auth", "logout"], "codex": [cli, "logout"],
+               "github": [cli, "auth", "logout", "--hostname", "github.com"]}[kind]
         subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        if kind == "github":
+            for form in GITHUB_SSH_FORMS:
+                self._git("config", "--global", "--unset-all", "url.https://github.com/.insteadOf", f"^{re.escape(form)}$")
         return self.status(kind, fresh=True)
+
+    # ----------------------------------------------------------- git and GitHub
+
+    @staticmethod
+    def _git(*args: str) -> str | None:
+        try:
+            done = subprocess.run(["git", *args], capture_output=True, text=True, timeout=20,
+                                  stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def _setup_git(self) -> None:
+        """After a GitHub sign-in: git uses it for github.com, and commits carry the account's name
+        (unless a name is set already). Failing here leaves the sign-in itself intact."""
+        cli = self.cli("github")
+        try:
+            subprocess.run([cli, "auth", "setup-git", "--hostname", "github.com"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+            for form in GITHUB_SSH_FORMS:
+                if form not in (self._git("config", "--global", "--get-all", "url.https://github.com/.insteadOf") or ""):
+                    self._git("config", "--global", "--add", "url.https://github.com/.insteadOf", form)
+            if not self._git("config", "--global", "user.email"):
+                user = subprocess.run([cli, "api", "user"], capture_output=True, text=True, timeout=30,
+                                      stdin=subprocess.DEVNULL)
+                data = json.loads(user.stdout) if user.returncode == 0 else {}
+                if data.get("login") and data.get("id"):
+                    self._git("config", "--global", "user.name", str(data.get("name") or data["login"]))
+                    self._git("config", "--global", "user.email",
+                              f"{data['id']}+{data['login']}@users.noreply.github.com")
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            pass
+
+    def git_identity(self) -> dict:
+        """Who commits are made as, and whether pushing to GitHub is signed in."""
+        return {"name": self._git("config", "--global", "user.name"),
+                "email": self._git("config", "--global", "user.email"),
+                "github": self.status("github")["signed_in"] if self.cli("github") else False}

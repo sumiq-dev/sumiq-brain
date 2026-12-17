@@ -20,6 +20,8 @@ from ..vault import VaultError
 from . import options
 from .accounts import AccountError
 from .attachments import MAX_BYTES, AttachmentError, public
+from ..connector import VERSION as CONNECTOR_VERSION
+from .connectors import POLL_SECONDS, ConnectorError
 from .projects import ProjectError
 from .runtime import Runtime
 
@@ -44,8 +46,28 @@ class LoginCode(BaseModel):
 
 class NewProject(BaseModel):
     name: str
-    folder: str | None = None   # an existing folder in the workspaces root
+    folder: str | None = None   # an existing folder: in the workspaces root, in a root, or on `machine`
     git_url: str | None = None  # or a repository to clone (https only)
+    machine: str | None = None  # the connected machine the folder is on
+
+
+class Pairing(BaseModel):
+    code: str
+    name: str = ""
+    system: str = ""
+    version: int = 0
+
+
+class Poll(BaseModel):
+    version: int = 0
+    machine: dict | None = None
+    wait: float | None = None
+
+
+class JobResult(BaseModel):
+    id: str
+    ok: bool
+    value: object = None
 
 
 class Forget(BaseModel):
@@ -88,6 +110,7 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
             raise HTTPException(401, "missing or invalid token")
 
     api = [Depends(auth)]
+    connectors = runtime.projects.connectors
 
     @app.get("/api/health")
     def health():
@@ -105,9 +128,59 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     @app.post("/api/projects", dependencies=api)
     def add_project(body: NewProject):
         try:
-            return runtime.add_project(body.name, body.folder or None, body.git_url or None)
+            return runtime.add_project(body.name, body.folder or None, body.git_url or None, body.machine or None)
         except ProjectError as e:
             raise HTTPException(400, str(e))
+
+    @app.get("/api/projects/browse", dependencies=api)
+    def browse_folders(path: str | None = None, machine: str | None = None):
+        try:
+            return runtime.projects.browse(path, machine or None)
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    # Connected machines (see connectors.py). The user gets a one-time code here and removes machines;
+    # the connector itself talks to the three routes below, with a token of its own, not the app's.
+    @app.post("/api/connectors/code", dependencies=api)
+    def connector_code():
+        return connectors.new_code()
+
+    @app.delete("/api/connectors/{cid}", dependencies=api)
+    def remove_connector(cid: str):
+        try:
+            connectors.remove(cid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return {"removed": True}
+
+    def speaks(version: int) -> None:
+        if version != CONNECTOR_VERSION:
+            raise HTTPException(426, "the connector and the app are different versions: update the older one")
+
+    def connector(request: Request) -> str:
+        cid = connectors.authenticate(request.headers.get("Authorization", "").removeprefix("Bearer "))
+        if cid is None:
+            raise HTTPException(401, "this machine is not paired with the app")
+        return cid
+
+    @app.post("/api/connector/pair")
+    def connector_pair(body: Pairing):
+        speaks(body.version)
+        try:
+            return connectors.pair(body.code, body.name, body.system)
+        except ConnectorError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/connector/poll")
+    def connector_poll(body: Poll, cid: str = Depends(connector)):
+        speaks(body.version)
+        wait = POLL_SECONDS if body.wait is None else max(0.0, min(body.wait, POLL_SECONDS))
+        return {"jobs": connectors.poll(cid, body.machine, wait)}
+
+    @app.post("/api/connector/result")
+    def connector_result(body: JobResult, cid: str = Depends(connector)):
+        connectors.result(cid, body.id, body.ok, body.value)
+        return {"ok": True}
 
     @app.delete("/api/projects/{pid}", dependencies=api)
     def remove_project(pid: str):

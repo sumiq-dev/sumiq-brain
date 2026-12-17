@@ -23,10 +23,10 @@ function LoginFlow({ login, onUpdate }: { login: Login; onUpdate: (l: Login) => 
   }
   if (login.status === "done") return <p className="ok">{login.message}</p>;
 
-  return login.kind === "codex" ? (
+  return login.kind === "codex" || login.kind === "github" ? (
     <ol className="steps">
       <li>
-        Open OpenAI&apos;s sign-in page:{" "}
+        Open {login.kind === "github" ? "GitHub" : "OpenAI"}&apos;s sign-in page:{" "}
         <a href={login.url ?? "#"} target="_blank" rel="noopener noreferrer">
           {login.url}
         </a>
@@ -116,7 +116,11 @@ export function AccountsDialog({ onClose, onChanged }: { onClose: () => void; on
   };
 
   const signOut = async (kind: string) => {
-    if (!confirm("Sign out? Agents using this subscription will stop working until you sign in again.")) return;
+    const what =
+      kind === "github"
+        ? "Sign out of GitHub? Agents can no longer pull or push until you sign in again."
+        : "Sign out? Agents using this subscription will stop working until you sign in again.";
+    if (!confirm(what)) return;
     try {
       await api.logout(kind);
       setLogins((prev) => {
@@ -141,8 +145,9 @@ export function AccountsDialog({ onClose, onChanged }: { onClose: () => void; on
           </button>
         </div>
         <p className="muted">
-          Sign in with your own subscriptions. Sign-in happens on Anthropic&apos;s and OpenAI&apos;s own pages; this app
-          never stores your credentials.
+          Sign in with your own subscriptions, and with GitHub so agents can pull and push in your projects. Sign-in
+          happens on Anthropic&apos;s, OpenAI&apos;s and GitHub&apos;s own pages; this app never stores your
+          credentials.
         </p>
         {error && <p className="err">{error}</p>}
         {!accounts && <p className="muted">Checking…</p>}
