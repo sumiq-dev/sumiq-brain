@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from . import markdown as md
+from .misses import Trail
 from .search import search
 from .vault import INDEX, Vault, VaultError
 
@@ -17,6 +18,7 @@ class Context:
     actor: str = "agent:unknown"
     import_roots: list[Path] = field(default_factory=list)
     job: str = ""  # what the agent is working on, e.g. "filing <source>": recorded with each change it makes
+    trail: Trail = field(default_factory=Trail)  # what it has come across, to notice finds that only search made
 
 
 @dataclass
@@ -61,6 +63,7 @@ def call(vault: Vault, name: str, args: dict, ctx: Context) -> str:
         raise VaultError(f"unknown argument(s): {', '.join(sorted(unknown))}")
     with vault.lock:
         if not t.writes:
+            ctx.trail.quiet = bool(ctx.job)  # filing and gardening search to check for duplicates, not to find answers
             return t.handler(vault, args, ctx)
         message = t.message(args) if t.message else name
         with vault.transaction(ctx.actor, f"{message} [{ctx.job}]" if ctx.job else message) as tx:
@@ -90,7 +93,9 @@ def _read_index(vault, args, ctx):
     rel = vault.resolve(args.get("path") or ".")
     if PurePosixPath(rel).name != INDEX:
         raise VaultError(f"'{args.get('path')}' is a note, not a folder; use read_note")
-    return f"[{rel}]\n{vault.read_text(rel)}"
+    text = vault.read_text(rel)
+    ctx.trail.opened(vault, ctx.actor, rel, index=True)
+    return f"[{rel}]\n{text}"
 
 
 @tool("read_note",
@@ -101,6 +106,7 @@ def _read_index(vault, args, ctx):
 def _read_note(vault, args, ctx):
     rel = vault.resolve(args["name"])
     text = vault.read_text(rel)
+    ctx.trail.opened(vault, ctx.actor, rel)
     if args.get("section"):
         doc = vault.load(rel)
         part = md.get_section(doc.body, args["section"])
@@ -120,6 +126,7 @@ def _read_note(vault, args, ctx):
       ["name"])
 def _read_source(vault, args, ctx):
     r = vault.read_source(args["name"], int(args.get("start") or 0), int(args.get("max_chars") or 16000))
+    ctx.trail.opened(vault, ctx.actor, r["path"])
     if not r.get("text"):
         return f"[{r['path']}] {r.get('note', 'empty')}"
     more = f"; continue with start={r['next_start']}" if r["next_start"] is not None else "; end of text"
@@ -134,7 +141,9 @@ def _follow_links(vault, args, ctx):
     rel = vault.resolve(args["name"])
     direction = args.get("direction") or "out"
     lines = []
+    ctx.trail.opened(vault, ctx.actor, rel)
     if direction == "in":
+        ctx.trail.saw(vault.backlinks(rel))
         for path in vault.backlinks(rel):
             e = vault.entry(path)
             lines.append(f"- {vault.link_for(path)} — {e.summary}")
@@ -158,6 +167,7 @@ def _follow_links(vault, args, ctx):
       ["query"])
 def _search(vault, args, ctx):
     hits = search(vault, args["query"], args.get("scope") or ".", int(args.get("limit") or 10))
+    ctx.trail.searched(args["query"], [h.path for h in hits])
     if not hits:
         return "no results"
     out = []

@@ -281,6 +281,8 @@ Used by any agent that needs knowledge (including external clients via MCP).
 
 For broad questions ("what do I know about X across all projects"), it fans out sub-navigators per branch and merges their findings.
 
+**The miss log, built** (`aibrain/misses.py`): the agent is not asked to record anything. The read tools keep a trail per agent run of what its reading pointed to (the entries of every index it read, the links of every note it read) and of what a `search` turned up. Opening a note that only a search turned up is a miss, recorded with the search words, the agent and the indexes it had read before. A miss with no indexes read means the agent searched straight away, which says nothing about the structure; the two are counted apart. This works for every client of the tools (chat, `brain ask`, MCP clients); the librarian's and gardener's own searches are left out. The log is `.brain/cache/misses.jsonl`, outside the vault's history, so reading never makes a commit. It is listed per note in the Gardener window ("Found only by search", with **Seen** to take a note off) and by `brain misses`. Not built: fan-out.
+
 ### 8.3 Gardener — maintenance
 
 Runs on a schedule (e.g. nightly) or on demand.
@@ -296,7 +298,7 @@ Gardener changes that delete or merge content go into a reviewable commit or bra
 
 **Built so far** (`aibrain/gardener.py`, the small gardener): a run starts from `Vault.check`. Code regenerates stale indexes. The `gardener` agent (read tools plus `create_folder`, `move_note`, `edit_note`) is only called when the check finds an oversized index, a broken link, an over-long summary or a note at the root; it reorganizes and never authors, deletes or merges. Notes with the same title are listed as proposals. A problem the agent failed on twice, or whose fix the user took back, is left alone, so it isn't paid for every night. Every change carries `[gardening <run>]` in its commit message, so a run is reviewed and undone like a filing (`aibrain/review.py`). Reports are kept in `.brain/cache/gardener.json`, outside the vault's history, so a run that finds nothing leaves no commit. It runs from the harness every `gardener.every_hours` (default 24, 0 = off), from the web UI, and as `brain garden`.
 
-Not built: merging tiny folders or duplicates, contradiction checks, marking notes outdated, the miss log, and moving folders (so an index that is oversized because of its subfolders or its source/conversation folders is only reported).
+Not built: merging tiny folders or duplicates, contradiction checks, marking notes outdated, acting on the miss log (it is recorded and shown, see §8.2, but the gardener changes nothing because of it), and moving folders (so an index that is oversized because of its subfolders or its source/conversation folders is only reported).
 
 ### 8.4 Conversation memory
 

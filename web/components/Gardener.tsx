@@ -1,16 +1,29 @@
 "use client";
 
 // The gardener's window, opened from the Brain view: what its last run found, fixed and left, what it suggests, and a way to start
-// a run or take one back.
+// a run or take one back. Below that, the notes agents reached only through search (the miss log).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, GardenerReport, GardenerState, Unauthorized } from "@/lib/api";
+import { api, GardenerReport, GardenerState, Miss, Unauthorized } from "@/lib/api";
 import { ChangeRow } from "./Changes";
 import { NoteChip, NoteLinks } from "./Notes";
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 const problems = (n: number) => `${n} ${n === 1 ? "problem" : "problems"}`;
+
+/** The folder an index path stands for, in words. */
+export const folderName = (index: string) => index.replace(/\/?index\.md$/, "") || "the top level";
+
+/** How a note was found by search, in one line: the words, how often, and where the agent had looked. */
+export function missed(miss: Miss): string {
+  const words = miss.queries.map((q) => `“${q}”`).join(", ");
+  const times = miss.count === 1 ? "once" : `${miss.count} times`;
+  const looked = miss.tried.length
+    ? `after looking in ${miss.tried.map(folderName).join(", ")}`
+    : "without looking through the folders first";
+  return `Searched for ${words} · ${times} · ${looked}`;
+}
 
 /** One sentence for what a run came to. */
 export function outcome(report: GardenerReport): string {
@@ -101,7 +114,21 @@ export function GardenerDialog({
     }
   };
 
+  const forget = async (note?: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.forgetMisses(note);
+      await refresh();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const last = state?.reports[0];
+  const misses = state?.misses ?? [];
   const earlier = state?.reports.slice(1, 8) ?? [];
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -198,6 +225,31 @@ export function GardenerDialog({
                   </ul>
                 </>
               )}
+            </section>
+          )}
+          {misses.length > 0 && (
+            <section className="gardener-section" aria-label="Found only by search">
+              <h3>Found only by search</h3>
+              <p className="muted">
+                An agent opened these notes because a search turned them up; no folder index or link it had read led
+                there. A sharper one-line summary or a better folder would. Nothing is changed for you.
+              </p>
+              <ul className="gardener-list gardener-misses">
+                {misses.map((m) => (
+                  <li key={m.note}>
+                    <NoteChip target={m.note}>{m.title}</NoteChip>
+                    <span>{missed(m)}</span>
+                    <button
+                      className="btn small"
+                      onClick={() => forget(m.note)}
+                      disabled={busy}
+                      aria-label={`Seen, take ${m.title} off the list`}
+                    >
+                      Seen
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
         </NoteLinks>

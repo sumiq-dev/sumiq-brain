@@ -100,7 +100,19 @@ export type GardenerReport = {
   changes?: FilingChange[]; // the recent runs only
 };
 
-export type GardenerState = { running: boolean; every_hours: number; reports: GardenerReport[] };
+/** A note agents reached only through search: how often, with which words, and which indexes they had read. */
+export type Miss = {
+  note: string;
+  title: string;
+  summary: string;
+  count: number;
+  navigated: number; // of those, the times indexes were read before the search
+  queries: string[];
+  tried: string[]; // index paths
+  last: string;
+};
+
+export type GardenerState = { running: boolean; every_hours: number; reports: GardenerReport[]; misses: Miss[] };
 
 export type Undone = { restored: string[]; skipped: string[]; saved: Saved };
 
@@ -212,6 +224,12 @@ export const api = {
     request<{ diff: string }>(`/api/gardener/${run}/diff?path=${encodeURIComponent(path)}`),
   undoGardener: (run: string) =>
     request<{ restored: string[]; skipped: string[] }>(`/api/gardener/${run}/undo`, { method: "POST" }),
+  /** Take a note off the list of notes found only by search (no note: the whole list). */
+  forgetMisses: (note?: string) =>
+    request<{ forgotten: number }>("/api/misses/forget", {
+      method: "POST",
+      body: JSON.stringify({ note: note ?? null }),
+    }),
   /** The user left this conversation: by the saving policy it was saved, or the user is to be asked. */
   leave: (id: string) => request<Left>(`/api/threads/${id}/leave`, { method: "POST" }),
   declineSave: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}/save/decline`, { method: "POST" }),
