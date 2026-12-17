@@ -75,11 +75,32 @@ export type FilingChange = {
   name: string;
   title: string;
   type: string;
-  change: "created" | "updated" | "removed";
+  change: "created" | "updated" | "removed" | "moved";
+  from?: string; // moved: where it was
   added: number; // lines
   removed: number;
   changed_since: boolean; // someone changed it after the filing: undo leaves it as it is
 };
+
+/** A problem the vault's check found, and (when the gardener leaves it alone) why. */
+export type VaultIssue = { kind: string; path: string; message: string; reason?: string };
+
+/** One run of the gardener: what it found, fixed and left, and what it suggests. */
+export type GardenerReport = {
+  run: string;
+  started: string;
+  status: "tidy" | "fixed" | "partly" | "failed";
+  found: number;
+  fixed: number;
+  left: VaultIssue[];
+  proposals: { kind: string; notes: string[]; message: string }[];
+  detail: string; // what the agent reported, or why the run failed
+  changed: boolean;
+  undone: boolean;
+  changes?: FilingChange[]; // the recent runs only
+};
+
+export type GardenerState = { running: boolean; every_hours: number; reports: GardenerReport[] };
 
 export type Undone = { restored: string[]; skipped: string[]; saved: Saved };
 
@@ -185,6 +206,12 @@ export const api = {
   filingDiff: (id: string, path: string) =>
     request<{ diff: string }>(`/api/threads/${id}/filing/diff?path=${encodeURIComponent(path)}`),
   undoFiling: (id: string) => request<Undone>(`/api/threads/${id}/filing/undo`, { method: "POST" }),
+  gardener: () => request<GardenerState>("/api/gardener"),
+  runGardener: () => request<{ running: boolean }>("/api/gardener/run", { method: "POST" }),
+  gardenerDiff: (run: string, path: string) =>
+    request<{ diff: string }>(`/api/gardener/${run}/diff?path=${encodeURIComponent(path)}`),
+  undoGardener: (run: string) =>
+    request<{ restored: string[]; skipped: string[] }>(`/api/gardener/${run}/undo`, { method: "POST" }),
   /** The user left this conversation: by the saving policy it was saved, or the user is to be asked. */
   leave: (id: string) => request<Left>(`/api/threads/${id}/leave`, { method: "POST" }),
   declineSave: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}/save/decline`, { method: "POST" }),

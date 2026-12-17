@@ -80,6 +80,13 @@ def main(argv: list[str] | None = None) -> int:
         if name == "watch":
             p.add_argument("--interval", type=float, default=float(os.environ.get("BRAIN_WATCH_INTERVAL", "10")))
 
+    p = sub.add_parser("garden", help="tidy the vault once: refresh indexes, fix what the check finds")
+    p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
+    p.add_argument("--config", type=Path, help="settings file (default: $BRAIN_CONFIG)")
+    p.add_argument("--provider", help="override the configured provider")
+    p.add_argument("--model", help="override the configured model")
+    p.add_argument("--dry-run", action="store_true", help="only say what a run would do")
+
     p = sub.add_parser("chat", help="chat with an agent in the terminal (keeps the conversation)")
     p.add_argument("message")
     p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
@@ -170,6 +177,28 @@ def main(argv: list[str] | None = None) -> int:
             if not outcomes:
                 print("nothing to file")
             return 1 if any(o.status in ("failed", "incomplete") for o in outcomes) else 0
+
+        elif args.command == "garden":
+            from .gardener import Gardener
+            gardener = Gardener(Vault(args.vault), Settings.load(args.config), args.provider, args.model)
+            if args.dry_run:
+                survey = gardener.survey()
+                print(f"{survey['stale']} index(es) to refresh, {len(survey['work'])} problem(s) to fix")
+                for i in survey["work"]:
+                    print(f"  fix   [{i['kind']}] {i['path']}: {i['message']}")
+                left, proposals = survey["left"], survey["proposals"]
+            else:
+                report = gardener.run_once()
+                print(f"{report['status']}: {report['fixed']} of {report['found']} problem(s) fixed"
+                      + (f" (run {report['run']})" if report["changed"] else ""))
+                if report["detail"]:
+                    print(report["detail"])
+                left, proposals = report["left"], report["proposals"]
+            for i in left:
+                print(f"  left  [{i['kind']}] {i['path']}: {i['message']}" + (f" ({i['reason']})" if i.get("reason") else ""))
+            for p_ in proposals:
+                print(f"  look  {p_['message']}: {', '.join(p_['notes'])}")
+            return 0 if args.dry_run or report["status"] in ("tidy", "fixed") else 1
 
         elif args.command in ("chat", "harness"):
             from .harness.cli import run_chat, runtime_for

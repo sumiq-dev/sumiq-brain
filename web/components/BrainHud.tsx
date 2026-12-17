@@ -20,6 +20,7 @@ import { scramble } from "@/lib/motion";
 import { BrainLoader } from "./BrainLoader";
 import { BrainScene, type SceneHandle } from "./BrainScene";
 import { Clock } from "./Clock";
+import { GardenerDialog } from "./Gardener";
 import { Mark } from "./Mark";
 import { Markdown, NoteLinks } from "./Notes";
 import "./hud.css";
@@ -141,6 +142,7 @@ export function BrainHud({
   const [pointer, setPointer] = useState({ x: 0.5, y: 0.5 });
   const [calloutTop, setCalloutTop] = useState(0);
   const [narrow, setNarrow] = useState(false);
+  const [gardening, setGardening] = useState(false); // the gardener's window is open
   const scene = useRef<SceneHandle>(null);
   const calloutBox = useRef<HTMLDivElement>(null);
 
@@ -387,6 +389,9 @@ export function BrainHud({
             <button className="hud-btn-text" onClick={refresh}>
               ↻ Sync
             </button>
+            <button className="hud-btn-text" onClick={() => setGardening(true)}>
+              ❋ Gardener
+            </button>
           </div>
           <div className="hud-count" style={{ gridColumn: "5 / span 4" }}>
             {pad(total.notes)} notes · {pad(total.folders)} folders · {pad(total.links)} links
@@ -399,6 +404,17 @@ export function BrainHud({
           </div>
         </footer>
       </div>
+      {gardening && (
+        <GardenerDialog
+          onClose={() => setGardening(false)}
+          onNote={(target) => {
+            const id = resolveNote(graph, target);
+            if (id) select(id, true);
+          }}
+          onChanged={refresh}
+          onFail={onFail}
+        />
+      )}
       {loader}
     </div>
   );

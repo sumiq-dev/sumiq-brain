@@ -294,6 +294,10 @@ Runs on a schedule (e.g. nightly) or on demand.
 
 Gardener changes that delete or merge content go into a reviewable commit or branch first (configurable).
 
+**Built so far** (`aibrain/gardener.py`, the small gardener): a run starts from `Vault.check`. Code regenerates stale indexes. The `gardener` agent (read tools plus `create_folder`, `move_note`, `edit_note`) is only called when the check finds an oversized index, a broken link, an over-long summary or a note at the root; it reorganizes and never authors, deletes or merges. Notes with the same title are listed as proposals. A problem the agent failed on twice, or whose fix the user took back, is left alone, so it isn't paid for every night. Every change carries `[gardening <run>]` in its commit message, so a run is reviewed and undone like a filing (`aibrain/review.py`). Reports are kept in `.brain/cache/gardener.json`, outside the vault's history, so a run that finds nothing leaves no commit. It runs from the harness every `gardener.every_hours` (default 24, 0 = off), from the web UI, and as `brain garden`.
+
+Not built: merging tiny folders or duplicates, contradiction checks, marking notes outdated, the miss log, and moving folders (so an index that is oversized because of its subfolders or its source/conversation folders is only reported).
+
 ### 8.4 Conversation memory
 
 Agent conversations (in the platform, or Claude Code via MCP) can be saved into the brain, so what was discussed and decided is not lost.
@@ -315,7 +319,7 @@ conversations:           # platform settings; a recipe can set its own `save`
 
 Not built: `keep_transcript: false` (keep only the distilled notes).
 
-**Review and undo** (`aibrain/harness/review.py`). Every change the librarian makes while filing carries the filing in its commit message (`… [filing <name>]`, from `tools.Context.job`), after a `start filing <name>` commit. So what a filing changed is read from the vault's git history, with nothing stored elsewhere, and concurrent work is not mixed in. The UI lists the notes created, updated and removed, with a diff per note. Undo restores each file to what it was before the filing's first change to it, as a new commit by `user`; a note changed again since is left alone and reported. The conversation's note becomes a draft with no attempts left and `filing_undone`, so the inbox watcher leaves it until the user saves or files it again. Needs git in the vault.
+**Review and undo** (`aibrain/review.py`). Every change the librarian makes while filing carries the filing in its commit message (`… [filing <name>]`, from `tools.Context.job`), after a `start filing <name>` commit. So what a filing changed is read from the vault's git history, with nothing stored elsewhere, and concurrent work is not mixed in. The UI lists the notes created, updated and removed, with a diff per note. Undo restores each file to what it was before the filing's first change to it, as a new commit by `user`; a note changed again since is left alone and reported. The conversation's note becomes a draft with no attempts left and `filing_undone`, so the inbox watcher leaves it until the user saves or files it again. Needs git in the vault.
 
 Conversation transcripts fall under the same `local_only_paths` rules when they touch sensitive areas.
 
@@ -353,7 +357,7 @@ privacy:
   local_only_paths: ["areas/health/**", "areas/finance/**"]   # planned: never sent to cloud providers
 ```
 
-Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (all tools) and `librarian` (everything except `add_source`, files new sources). The gardener follows in Stage 4.
+Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (all tools), `librarian` (everything except `add_source`, files new sources) and `gardener` (read tools plus `create_folder`, `move_note`, `edit_note`; see §8.3).
 
 `local_only_paths` routes sensitive parts of the vault to local models only.
 
@@ -409,7 +413,7 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
 | 1 | Vault store + tools + MCP server, no agents | Claude Code can navigate and write a hand-made vault through the tools |
 | 2 | Librarian + extractors + inbox watcher | Dropping 50 mixed documents yields a sensible, linked, indexed vault |
 | 3 | Navigator with fan-out + miss log + conversation saving (§8.4) | Answers to a test set of questions land on the right notes in ≤ 6 reads |
-| 4 | Gardener | A messy vault converges: no oversized indexes, orphans or broken links |
+| 4 | Gardener (the small one is built: indexes, oversized indexes of notes, broken links, proposals for duplicates; see §8.3) | A messy vault converges: no oversized indexes, orphans or broken links |
 | 5 | Bulk import with cost estimates and resume | 10k+ file import runs unattended and survives restarts |
 | 6 | Harness: backend + terminal chat, web UI, Codex chat, web search for every model, attachments, saving conversations to the brain (all done) | Chat agents use the brain as their memory |
 

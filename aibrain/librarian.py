@@ -39,7 +39,7 @@ class Outcome:
 
 def filing_job(name: str) -> str:
     """The label on every change the librarian makes while filing a source, so the changes of one filing
-    can be told from everything else in the vault's history (see harness/review.py)."""
+    can be told from everything else in the vault's history (see review.py)."""
     return f"filing {name}"
 
 

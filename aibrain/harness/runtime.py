@@ -12,10 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..engines import EngineError
+from ..gardener import Gardener, schedule_hours
 from ..librarian import Librarian, _claim_active
 from ..settings import Settings, SettingsError
 from ..vault import Vault, VaultError
-from . import options, review, saving
+from .. import review
+from . import options, saving
 from .accounts import Accounts
 from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
 from .chat import CHAT_ENGINES, TurnResult
@@ -145,6 +147,8 @@ class Runtime:
         self._filing: dict[str, str] = {}  # saved conversation -> "filing", or why filing didn't finish
         self._quiet: dict[str, float] = {}  # thread id -> when its last answer ended (see autosave)
         saving.policy(settings)  # a mistake in the settings shows at start, not at the first save
+        self.gardener = Gardener(vault, settings)
+        self.gardener_hours = schedule_hours(settings)
         self._lock = threading.Lock()
 
     def new_thread(self, recipe_id: str, opts: dict | None = None) -> dict:

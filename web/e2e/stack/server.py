@@ -26,6 +26,8 @@ The scripted model is also the librarian that files a saved conversation: it wri
 the conversation and finishes the conversation's summary. A conversation with "!unfiled" in it is left
 unfiled, as when the librarian gives up. With "!append <note-name>" in the conversation it also adds a line
 to that note.
+
+It is the gardener too: it takes the brackets off links that lead nowhere and fixes nothing else.
 """
 
 from __future__ import annotations
@@ -118,6 +120,25 @@ def librarian_reply(body: dict) -> dict:
             "usage": {"prompt_tokens": 900, "completion_tokens": 40, "total_tokens": 940}}
 
 
+def gardener_reply(body: dict) -> dict:
+    """The gardener's side of a run: it takes the brackets off every link that leads nowhere, and leaves
+    everything else it is asked to fix."""
+    last = body["messages"][-1]
+    broken = re.findall(r"^- \[broken-link\] (\S+): \[\[(.+?)\]\] does not resolve", body["messages"][1]["content"], re.M)
+    message: dict = {"role": "assistant", "content": f"Took the brackets off {len(broken)} link(s) that led nowhere."}
+    if last["role"] == "user" and broken:
+        message = {"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"call_{n}", "type": "function", "function": {"name": "edit_note", "arguments": json.dumps(
+                {"name": path, "find": f"[[{target}]]", "replace": target})}}
+            for n, (path, target) in enumerate(broken)]}
+    elif last["role"] == "user":
+        message["content"] = "Nothing here that I could fix."
+    return {"id": "chatcmpl-e2e", "object": "chat.completion", "created": 0, "model": body["model"],
+            "choices": [{"index": 0, "message": message,
+                         "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
+            "usage": {"prompt_tokens": 700, "completion_tokens": 30, "total_tokens": 730}}
+
+
 def context_report(body: dict, text: str) -> str:
     system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
     turns = sum(1 for m in body["messages"] if m["role"] == "user")
@@ -161,8 +182,9 @@ class ScriptedModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-        if not body.get("stream"):
-            return self._json(200, librarian_reply(body))
+        if not body.get("stream"):  # the agents that work in the background
+            gardening = str(body["messages"][1].get("content", "")).startswith("The vault's check found")
+            return self._json(200, gardener_reply(body) if gardening else librarian_reply(body))
         model, last = body["model"], body["messages"][-1]
         text, images = message_text(last)
         command = last_line(text) if last["role"] == "user" else ""
@@ -262,7 +284,8 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     }
     settings = {"providers": providers, "agents": {"default": {"provider": "scripted", "model": "scripted-1"}},
                 # Leaving a conversation of two messages or more offers to save it; the Keeper recipe saves it.
-                "conversations": {"save": "ask", "min_turns": 2}}
+                "conversations": {"save": "ask", "min_turns": 2},
+                "gardener": {"every_hours": 0}}  # only when a test starts it
     (paths["config"] / "config.yaml").write_text(json.dumps(settings, indent=2), encoding="utf-8")  # JSON is YAML
 
     recipes = paths["config"] / "recipes"

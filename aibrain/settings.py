@@ -67,6 +67,11 @@ agents:
 #   save: ask          # always: saved when you leave them, or after idle_minutes | ask: offered | never
 #   min_turns: 3       # shorter chats are left alone
 #   idle_minutes: 10   # with "always": how long a chat is quiet before it is saved
+
+# The gardener keeps the vault tidy: refreshes indexes, splits ones that got too long, repairs links.
+# It calls a model only when the vault's check finds something. Model: agents.gardener above.
+# gardener:
+#   every_hours: 24    # 0: only when you start it (Gardener in the Brain view, or `brain garden`)
 """
 
 
