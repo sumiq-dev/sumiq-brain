@@ -41,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     vault_arg(p)
     p.add_argument("--actor", help="name recorded for changes (default: derived from the MCP client)")
     p.add_argument("--job", default="", help="what the agent is working on, recorded with each change")
+    p.add_argument("--trace", type=Path, help="write every read and search to this file (used by `brain questions`)")
     p.add_argument("--import-root", action="append", type=Path, default=[],
                    help="extra folder add_source may read files from (repeatable)")
     p.add_argument("--tools", help="comma-separated subset of tools to expose (default: all)")
@@ -88,6 +89,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="override the configured model")
     p.add_argument("--dry-run", action="store_true", help="only say what a run would do")
 
+    p = sub.add_parser("questions", help="measure navigation: put your test questions to the navigator and "
+                                         "count the reads it takes to reach the right note")
+    p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
+    p.add_argument("--config", type=Path, help="settings file (default: $BRAIN_CONFIG)")
+    p.add_argument("--file", type=Path, help="the questions (default: <vault>/.brain/questions.yaml)")
+    p.add_argument("--max-reads", type=int, default=6, help="reads a question may take (default 6)")
+    p.add_argument("--provider", help="override the configured provider")
+    p.add_argument("--model", help="override the configured model")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.add_argument("--example", action="store_true", help="print an example questions file")
+
     p = sub.add_parser("misses", help="list the notes agents reached only through search, not by navigating")
     p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
     p.add_argument("--json", action="store_true", help="print the list as JSON")
@@ -131,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             if unknown:
                 raise VaultError(f"unknown tool(s): {', '.join(sorted(unknown))}")
             ctx = Context(actor=args.actor or "agent:mcp", job=args.job, import_roots=args.import_root + _env_roots())
+            ctx.trail.trace = args.trace
             McpServer(Vault(args.vault), ctx, actor_fixed=bool(args.actor), tools=tools).serve()
 
         elif args.command == "serve-http":
@@ -183,6 +196,48 @@ def main(argv: list[str] | None = None) -> int:
             if not outcomes:
                 print("nothing to file")
             return 1 if any(o.status in ("failed", "incomplete") for o in outcomes) else 0
+
+        elif args.command == "questions":
+            from . import questions
+            from .engines import EngineError
+            if args.example:
+                print(questions.EXAMPLE, end="")
+                return 0
+            vault = Vault(args.vault)
+            try:
+                asked = questions.load(vault, args.file)
+            except questions.QuestionsError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            earlier = questions.previous(vault)
+
+            def progress(n: int, row: dict) -> None:
+                if args.json:
+                    return
+                reads = f"{row['reads']} read{'' if row['reads'] == 1 else 's'}"
+                print(f"{n:>3}/{len(asked)}  {questions.OUTCOMES[row['outcome']]} ({reads}): {row['question']}",
+                      flush=True)
+                if row["outcome"] != "navigated":
+                    print(f"        wanted {', '.join(row['notes'])}; opened {', '.join(row['opened']) or 'nothing'}"
+                          + (f"; searched {row['searches']}x" if row["searches"] else ""), flush=True)
+
+            try:
+                report = questions.run(vault, Settings.load(args.config), asked, args.provider, args.model,
+                                       max(1, args.max_reads), progress)
+            except EngineError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False, indent=1))
+            else:
+                print(f"\n{report['passed']} of {report['total']} found by navigating in "
+                      f"{report['max_reads']} reads or fewer"
+                      + (f" (last run: {earlier[-1]['passed']} of {earlier[-1]['total']})" if earlier else ""))
+                rest = [f"{n} {questions.OUTCOMES[o]}" for o, n in report["outcomes"].items()
+                        if n and o != "navigated"]
+                if rest:
+                    print("; ".join(rest))
+            return 0 if report["passed"] == report["total"] else 1
 
         elif args.command == "misses":
             from . import misses

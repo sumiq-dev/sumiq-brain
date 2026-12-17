@@ -33,6 +33,7 @@ class Task:
     prompt: str
     tools: list[str]      # brain tools this task may use
     job: str = ""         # what it is working on, recorded with every change it makes (see tools.Context)
+    trace: str = ""       # a file the read tools write every step to (see misses.Trail)
 
 
 @dataclass
@@ -63,6 +64,7 @@ class ToolRunner:
         self.vault = vault
         self.allowed = set(task.tools)
         self.ctx = Context(actor=f"agent:{task.role}", job=task.job, import_roots=import_roots)
+        self.ctx.trail.trace = Path(task.trace) if task.trace else None
         self.calls: list[str] = []
 
     def schemas(self) -> list:
@@ -220,6 +222,8 @@ class CliEngine(Engine):
                 "--tools", ",".join(task.tools)]
         if task.job:
             args += ["--job", task.job]
+        if task.trace:
+            args += ["--trace", task.trace]
         for root in self.import_roots:
             args += ["--import-root", str(root)]
         return args

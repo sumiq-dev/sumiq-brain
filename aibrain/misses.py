@@ -116,7 +116,17 @@ class Trail:
         self._found: dict[str, str] = {}  # turned up by search and nothing else: note -> the search words
         self._indexes: list[str] = []     # the indexes read, in order
         self.quiet = False                # maintenance work (filing, gardening): nothing is recorded
+        self.trace: Path | None = None    # a file every step is written to, for the question runner (questions.py)
         self._last = 0.0
+
+    def _step(self, **step) -> None:
+        if self.trace is None:
+            return
+        try:
+            with open(self.trace, "a", encoding="utf-8") as f:
+                f.write(json.dumps(step, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -128,6 +138,7 @@ class Trail:
 
     def searched(self, query: str, hits: list[str]) -> None:
         self._tick()
+        self._step(search=query, hits=hits)
         for path in hits:
             if path not in self._seen:
                 self._found.setdefault(path, query)
@@ -135,6 +146,7 @@ class Trail:
     def opened(self, vault: Vault, actor: str, rel: str, index: bool = False) -> None:
         """The agent read `rel` (and with it the links it holds). A miss if only a search led there."""
         self._tick()
+        query = None
         if rel not in self._seen:
             self._seen.add(rel)
             query = self._found.pop(rel, None)
@@ -143,12 +155,19 @@ class Trail:
         if index and rel not in self._indexes:
             self._indexes.append(rel)
         try:
-            self.saw(path for _, path in vault.outgoing(rel) if path)
+            shows = [path for _, path in vault.outgoing(rel) if path]
         except Exception:
-            pass  # a note that can't be parsed: nothing learned from it
+            shows = []  # a note that can't be parsed: nothing learned from it
+        self._step(open=rel, index=index, by_search=query is not None, shows=shows)
+        self._mark(shows)
 
     def saw(self, paths) -> None:
         """The agent was shown these notes by something it read."""
+        paths = list(paths)
+        self._step(shown=paths)
+        self._mark(paths)
+
+    def _mark(self, paths) -> None:
         for path in paths:
             self._seen.add(path)
             self._found.pop(path, None)

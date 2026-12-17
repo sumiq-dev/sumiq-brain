@@ -209,6 +209,13 @@ and where the agent had looked, so you can see where a summary or a folder falls
 by the tools themselves, for the chat, `brain ask` and outside clients alike; nothing in the brain is
 changed because of it, and **Seen** takes a note off the list (`brain misses` prints it).
 
+**Measuring navigation.** Write questions about your own notes into `.brain/questions.yaml` in the
+vault, each with the note that answers it (`brain questions --example` prints the format). `brain
+questions` puts each one to the navigator and reports whether it reached that note by navigating, in
+how many reads (six or fewer passes, `--max-reads` changes that), or only through search, or not at
+all. Every question is one agent run, so it costs model usage. It prints the last run's score next to
+the new one, exits with 1 unless every question passed, and stays out of the miss log.
+
 **Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
 in 3D: the folders around the root, every note near its folder, and the links between notes. Click a
 point to name it and light up its links, **â†’ Open note** to read it and follow its links, and search to
@@ -242,6 +249,7 @@ brain check ~/my-brain                         # broken links, stale indexes, â€
 brain refresh ~/my-brain                       # regenerate indexes after editing in Obsidian
 brain garden --vault ~/my-brain --dry-run      # what the gardener would tidy; without --dry-run it does
 brain misses --vault ~/my-brain                # notes agents reached only through search, not by navigating
+brain questions --vault ~/my-brain             # put your test questions to the navigator and count the reads
 ```
 
 ## Tools
