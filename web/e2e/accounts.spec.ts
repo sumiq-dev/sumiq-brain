@@ -233,6 +233,22 @@ test("chat through the ChatGPT subscription; thinking levels follow the chosen m
   await expect(usageLines(page).last()).toHaveText("gpt-fake · 3.0k in / 40 out");
 });
 
+test("an answer from the ChatGPT subscription's own web search lists its sources", async ({ page }) => {
+  await open(page);
+  await chooseModel(page, "chatgpt-subscription::gpt-fake");
+  const word = unique();
+  await ask(page, `!search pity ${word}`);
+  await expect(answers(page).last()).toContainText(`Found it for pity ${word}`);
+  // Codex doesn't say what a search found: the page it opened and the one the answer cites are the sources.
+  const links = answers(page).last().getByRole("navigation", { name: "Sources" }).getByRole("link");
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", "https://example.com/opened");
+  await expect(links.last()).toHaveAttribute("href", "https://example.com/guide");
+  await expect(links.last()).toContainText("the guide");
+  await page.reload();
+  await expect(answers(page).last().getByRole("navigation", { name: "Sources" }).getByRole("link")).toHaveCount(2);
+});
+
 test("a conversation can move from one subscription to the other", async ({ page }) => {
   await open(page);
   await chooseModel(page, "claude-subscription::opus");

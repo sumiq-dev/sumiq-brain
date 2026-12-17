@@ -10,7 +10,7 @@ import aibrain.librarian as lib
 from aibrain.engines import Result
 from aibrain.harness import saving
 from aibrain.harness.attachments import INLINE_CHARS, AttachmentError, Attachments, safe_name
-from aibrain.harness.chat import cli_web_sources, server_web_result
+from aibrain.harness.chat import cited_links, cli_web_sources, codex_web_result, server_web_result
 from aibrain.harness.recipes import Recipe
 from aibrain.harness.runtime import Runtime
 from aibrain.harness.server import create_app
@@ -61,6 +61,26 @@ def test_server_side_web_results_become_sources():
     failed = server_web_result({"type": "web_search_tool_result", "tool_use_id": "s2", "content": {
         "type": "web_search_tool_result_error", "error_code": "too_many_requests"}})
     assert failed["is_error"] and failed["output"] == "too_many_requests" and "sources" not in failed
+
+
+def test_codex_web_search_steps_and_cited_links_become_sources():
+    opened = codex_web_result({"id": "ws1", "type": "web_search", "query": "pity",
+                               "action": {"type": "open_page", "url": "https://a.example/pity"}})
+    assert opened["id"] == "ws1" and opened["server"] and not opened["is_error"]
+    assert opened["sources"] == [{"url": "https://a.example/pity", "title": "", "kind": "page"}]
+    searched = codex_web_result({"id": "ws2", "type": "web_search", "query": "pity",
+                                 "action": {"type": "search", "query": "pity rules"}})
+    assert searched["output"] == "searched for: pity rules" and "sources" not in searched
+    assert "sources" not in codex_web_result({"id": "ws3", "type": "web_search"})  # an older CLI: no action
+
+    text = ("Hard pity is 90 ([Pity guide](https://a.example/pity?utm_source=openai)), see also "
+            "https://b.example/rates. Again: [Pity guide](https://a.example/pity?utm_source=openai) and "
+            "[https://c.example](https://c.example). Not a link: [[note-name]] or [local](/docs).")
+    assert cited_links(text) == [
+        {"url": "https://a.example/pity?utm_source=openai", "title": "Pity guide", "kind": "result"},
+        {"url": "https://c.example", "title": "", "kind": "result"},
+        {"url": "https://b.example/rates", "title": "", "kind": "result"}]
+    assert cited_links("No links here.") == []
 
 
 def test_claude_code_web_tools_become_sources():
@@ -269,10 +289,10 @@ def filing_agent(notes=("pity-rules",)):
     """A librarian that files the conversation into one note per name and finishes its summary."""
     prompts = []
 
-    def agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None):
+    def agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
         prompts.append(prompt)
         name = prompt.split("[[", 1)[1].split("]]", 1)[0]
-        with vault.transaction("agent:librarian", "file"):
+        with vault.transaction("agent:librarian", f"file [{job}]"):
             for note in notes:
                 if not vault.resolve_link(note):
                     vault.write_note(f"topics/{note}.md", note, f"About {note}.", f"From [[{name}]].", sources=[name])
@@ -354,6 +374,22 @@ def test_a_saved_conversation_waits_when_the_librarian_cannot_file_it(vault, tmp
     assert wait_filed(rt, tid)["notes"] == ["pity-rules"]
 
 
+def test_attached_images_are_served_back_and_nothing_else(vault, tmp_path):
+    from fastapi.testclient import TestClient
+    rt = openai_runtime(vault, tmp_path, "http://unused")
+    client = TestClient(create_app(rt, token="t"))
+    h = {"Authorization": "Bearer t"}
+    image = client.post("/api/uploads?name=shot.png", content=PNG, headers=h).json()
+    text = client.post("/api/uploads?name=notes.txt", content=b"plain words", headers=h).json()
+    assert client.get(f"/api/uploads/{image['id']}/image").status_code == 401
+    got = client.get(f"/api/uploads/{image['id']}/image", headers=h)
+    assert got.status_code == 200 and got.content == PNG and got.headers["content-type"] == "image/png"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert client.get(f"/api/uploads/{text['id']}/image", headers=h).status_code == 404
+    assert client.get("/api/uploads/000000000000/image", headers=h).status_code == 404
+    assert client.get("/api/uploads/..%2F..%2Fx/image", headers=h).status_code == 404
+
+
 def test_save_api(vault, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     monkeypatch.setattr(lib, "run_agent", filing_agent())
@@ -402,5 +438,324 @@ def test_the_agent_saves_the_conversation_when_asked(vault, tmp_path, monkeypatc
         finish(rt.start(tid, "Save again."))
         assert "save_conversation" not in {t["function"]["name"] for t in api.requests[2]["tools"]}
         assert not rt.saved(rt.store.thread(tid))["up_to_date"]
+    finally:
+        api.close()
+
+
+# ------------------------------------------------------------ saving without being asked
+
+def policy_runtime(vault, tmp_path, api_url, conversations=None, recipe=None):
+    data = {"providers": {"p": {"kind": "openai", "base_url": api_url + "/v1", "models": ["m"]}},
+            "agents": {"default": {"provider": "p", "model": "m"}}}
+    if conversations is not None:
+        data["conversations"] = conversations
+    return Runtime(vault, Settings.parse(data), {"standard": recipe or Recipe("standard", "Standard", web=False)},
+                   Store(tmp_path / "h.db"), tmp_path / "harness")
+
+
+def test_saving_policy_comes_from_the_settings_and_the_recipe():
+    from aibrain.settings import SettingsError
+    assert saving.policy(Settings.parse({})) == saving.Policy("ask", 3, 10)
+    settings = Settings.parse({"conversations": {"save": "always", "min_turns": 1, "idle_minutes": 0.5}})
+    assert saving.policy(settings) == saving.Policy("always", 1, 0.5)
+    assert saving.policy(settings, Recipe("r", "R", save="never")).mode == "never"
+    assert saving.policy(settings, Recipe("r", "R")).mode == "always"
+    for bad in ({"save": "sometimes"}, {"min_turns": "many"}, "always"):
+        with pytest.raises(SettingsError):
+            saving.policy(Settings.parse({"conversations": bad}))
+
+
+def test_leaving_a_conversation_offers_to_save_it_once(vault, tmp_path, monkeypatch):
+    monkeypatch.setattr(lib, "run_agent", filing_agent())
+    api = SseApi([openai_sse("One."), openai_sse("Two."), openai_sse("Three.")])
+    try:
+        rt = policy_runtime(vault, tmp_path, api.url, {"min_turns": 2})  # save: ask is the default
+        tid = rt.new_thread("standard")["id"]
+        finish(rt.start(tid, "first"))
+        assert rt.leave(tid) == {"action": "none"}  # too short to be worth keeping
+        finish(rt.start(tid, "second"))
+        assert rt.leave(tid) == {"action": "ask", "again": False}
+        assert rt.saved(rt.store.thread(tid)) is None  # asking saves nothing
+        rt.decline_save(tid)
+        assert rt.leave(tid) == {"action": "none"}  # not asked twice about the same messages
+        finish(rt.start(tid, "third"))
+        assert rt.leave(tid) == {"action": "ask", "again": False}  # it went on: worth asking again
+        rt.save_thread(tid)
+        wait_filed(rt, tid)
+        assert rt.leave(tid) == {"action": "none"}  # everything is in the brain
+    finally:
+        api.close()
+    with pytest.raises(KeyError):
+        rt.leave("nope")
+
+
+def test_always_saves_on_leaving_and_after_a_quiet_while(vault, tmp_path, monkeypatch):
+    monkeypatch.setattr(lib, "run_agent", filing_agent())
+    api = SseApi([openai_sse("One."), openai_sse("Two."), openai_sse("Three."), openai_sse("Other.")])
+    try:
+        rt = policy_runtime(vault, tmp_path, api.url, {"save": "always", "min_turns": 2, "idle_minutes": 5})
+        tid = rt.new_thread("standard")["id"]
+        finish(rt.start(tid, "first"))
+        assert rt.leave(tid) == {"action": "none"}
+        finish(rt.start(tid, "second"))
+        left = rt.leave(tid)
+        assert left["action"] == "saved" and left["saved"]["up_to_date"]
+        name = wait_filed(rt, tid)["name"]
+        assert rt.leave(tid) == {"action": "none"}
+
+        # The tab is closed without leaving: the conversation is saved once it has been quiet long enough.
+        finish(rt.start(tid, "third"))
+        ended = rt._quiet[tid]
+        assert rt.autosave(ended + 4 * 60) == []
+        assert not rt.saved(rt.store.thread(tid))["up_to_date"]
+        assert rt.autosave(ended + 6 * 60) == [tid]
+        again = wait_filed(rt, tid)
+        assert again["name"] == name and again["up_to_date"]
+        assert "## User\n\nthird" in vault.read_source(name)["text"]
+        assert rt.autosave(ended + 60 * 60) == []  # nothing new
+
+        # A conversation that is too short stays out of the brain, however long it is quiet.
+        short = rt.new_thread("standard")["id"]
+        finish(rt.start(short, "only one"))
+        assert rt.autosave(rt._quiet[short] + 60 * 60) == []
+        assert rt.saved(rt.store.thread(short)) is None
+    finally:
+        api.close()
+
+
+def test_never_and_read_only_conversations_are_not_saved_on_their_own(vault, tmp_path, monkeypatch):
+    monkeypatch.setattr(lib, "run_agent", filing_agent())
+    api = SseApi([openai_sse("One."), openai_sse("Two.")])
+    try:
+        rt = policy_runtime(vault, tmp_path, api.url, {"save": "always", "min_turns": 1, "idle_minutes": 0},
+                            Recipe("standard", "Standard", web=False, save="never"))
+        tid = rt.new_thread("standard")["id"]
+        finish(rt.start(tid, "first"))
+        assert rt.leave(tid) == {"action": "none"}
+        assert rt.autosave(rt._quiet[tid] + 60) == [] and rt.saved(rt.store.thread(tid)) is None
+        rt.save_thread(tid)  # the button still works
+        wait_filed(rt, tid)
+
+        rt.recipes["standard"] = Recipe("standard", "Standard", web=False)  # now the settings' "always"
+        ro = rt.new_thread("standard", {"access": "read"})["id"]
+        finish(rt.start(ro, "look only"))
+        assert rt.autosave(rt._quiet[ro] + 60) == []
+        assert rt.leave(ro) == {"action": "ask", "again": False}  # read-only: the user decides
+    finally:
+        api.close()
+
+
+def test_leave_api(vault, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(lib, "run_agent", filing_agent())
+    api = SseApi([openai_sse("One.")])
+    try:
+        rt = policy_runtime(vault, tmp_path, api.url, {"min_turns": 1})
+        client = TestClient(create_app(rt))
+        tid = client.post("/api/threads", json={}).json()["id"]
+        assert client.post("/api/threads/nope/leave").status_code == 404
+        assert client.post("/api/threads/nope/save/decline").status_code == 404
+        assert client.post(f"/api/threads/{tid}/leave").json() == {"action": "none"}
+        finish(rt.runs[client.post(f"/api/threads/{tid}/messages", json={"text": "pity?"}).json()["run_id"]])
+        assert client.post(f"/api/threads/{tid}/leave").json() == {"action": "ask", "again": False}
+        assert client.post(f"/api/threads/{tid}/save/decline").json() == {"ok": True}
+        assert client.post(f"/api/threads/{tid}/leave").json() == {"action": "none"}
+    finally:
+        api.close()
+
+
+# ------------------------------------------------------- looking over what was filed
+
+def thorough_agent():
+    """A librarian that writes a note, adds to an existing one and writes the day's journal line."""
+    def agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
+        name = prompt.split("[[", 1)[1].split("]]", 1)[0]
+        day = prompt.split("journal note of ", 1)[1].split(" ", 1)[0]
+        with vault.transaction("agent:librarian", f"write notes [{job}]"):
+            vault.write_note("topics/pity-rules.md", "Pity rules", "How pity works.", f"Hard pity is 90. [[{name}]]",
+                             sources=[name])
+            vault.edit_note("gacha", append=f"Pity was discussed in [[{name}]].")
+        with vault.transaction("agent:librarian", f"journal and summary [{job}]"):
+            vault.write_note(f"journal/{day}.md", day, f"What happened on {day}.", f"Talked about pity: [[{name}]].",
+                             type="journal")
+            vault.edit_note(name, summary="Talked about the pity rules.", status="current")
+        return Result("done", "done", 2, [], {"input_tokens": 10})
+    return agent
+
+
+def filed_conversation(vault, tmp_path, monkeypatch, api, agent=None):
+    monkeypatch.setattr(lib, "run_agent", agent or thorough_agent())
+    with vault.transaction("agent:test", "a note from before"):
+        vault.write_note("topics/gacha.md", "Gacha", "The gacha system.", "Banners rotate monthly.")
+    rt = openai_runtime(vault, tmp_path, api.url)
+    tid = rt.new_thread("standard")["id"]
+    finish(rt.start(tid, "What is the hard pity?"))
+    rt.save_thread(tid)
+    return rt, tid, wait_filed(rt, tid)
+
+
+def test_what_the_librarian_filed_can_be_looked_over(vault, tmp_path, monkeypatch):
+    api = SseApi([openai_sse("Hard pity is 90.")])
+    try:
+        rt, tid, saved = filed_conversation(vault, tmp_path, monkeypatch, api)
+    finally:
+        api.close()
+    day = lib.dt.date.today().isoformat()
+    # The journal line is not a note the conversation was filed into.
+    assert saved["notes"] == ["gacha", "pity-rules"] and saved["journal"] == [day] and not saved["undone"]
+    rows = {r["path"]: r for r in rt.filing(tid)}
+    assert set(rows) == {"topics/gacha.md", "topics/pity-rules.md", f"journal/{day}.md"}  # no indexes, not itself
+    assert rows["topics/gacha.md"]["change"] == "updated" and rows["topics/gacha.md"]["title"] == "Gacha"
+    assert rows["topics/gacha.md"]["added"] >= 1 and not rows["topics/gacha.md"]["changed_since"]
+    assert rows["topics/pity-rules.md"]["change"] == "created" and rows["topics/pity-rules.md"]["name"] == "pity-rules"
+    assert rows[f"journal/{day}.md"]["type"] == "journal"
+    diff = rt.filing_diff(tid, "topics/gacha.md")
+    assert diff.startswith("@@") and f"+Pity was discussed in [[{saved['name']}]]." in diff
+    assert diff.splitlines()[0].endswith("@@")  # the line numbers, without git's guess at a section title
+    from aibrain.vault import VaultError
+    with pytest.raises(VaultError):
+        rt.filing_diff(tid, "index.md")  # not part of the filing
+
+
+def test_a_filing_can_be_undone(vault, tmp_path, monkeypatch):
+    api = SseApi([openai_sse("Hard pity is 90."), openai_sse("Soft pity at 75.")])
+    try:
+        rt, tid, saved = filed_conversation(vault, tmp_path, monkeypatch, api)
+        name, day = saved["name"], lib.dt.date.today().isoformat()
+        topics_before = vault.read_text("topics/index.md")
+        assert "pity-rules" in topics_before
+        result = rt.undo_filing(tid)
+        assert sorted(result["restored"]) == [f"journal/{day}.md", "topics/gacha.md", "topics/pity-rules.md"]
+        assert result["skipped"] == []
+        # The notes are as before, the indexes follow, and the transcript is still in the brain.
+        assert vault.resolve_link("pity-rules") is None and vault.resolve_link(day) is None
+        assert "Pity was discussed" not in vault.read_text("topics/gacha.md")
+        assert "pity-rules" not in vault.read_text("topics/index.md") and "gacha" in vault.read_text("topics/index.md")
+        assert "Hard pity is 90." in vault.read_source(name)["text"]
+        assert vault.check() == []
+        after = result["saved"]
+        assert after["status"] == "waiting" and after["undone"] and after["notes"] == [] and after["up_to_date"]
+        assert rt.filing(tid) is None  # nothing is filed now
+        with pytest.raises(RuntimeError):
+            rt.undo_filing(tid)
+        assert Librarian(vault, Settings.parse({})).pending_sources() == []  # the watcher leaves it alone
+        assert rt.leave(tid) == {"action": "none"}
+        assert git_log_subjects(vault)[0] == f"user: undo filing of {name}"
+
+        # Filing it again is the user's call, and then it can be looked over as before.
+        rt.save_thread(tid)
+        again = wait_filed(rt, tid)
+        assert again["notes"] == ["gacha", "pity-rules"] and not again["undone"]
+        assert {r["path"] for r in rt.filing(tid)} == {"topics/gacha.md", "topics/pity-rules.md", f"journal/{day}.md"}
+    finally:
+        api.close()
+
+
+def git_log_subjects(vault):
+    import subprocess
+    return subprocess.run(["git", "log", "--format=%s"], cwd=vault.root, capture_output=True,
+                          text=True).stdout.splitlines()
+
+
+def test_two_filings_at_once_are_told_apart(vault, tmp_path, monkeypatch):
+    """Each change carries the filing it belongs to, so undoing one leaves the other's notes alone."""
+    def agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
+        name = prompt.split("[[", 1)[1].split("]]", 1)[0]
+        with vault.transaction("agent:librarian", f"write [{job}]"):
+            vault.write_note(f"topics/from-{name}.md", f"From {name}", "Kept.", f"[[{name}]]", sources=[name])
+        time.sleep(0.4)  # the other filing writes its note in between
+        with vault.transaction("agent:librarian", f"summarize [{job}]"):
+            vault.edit_note(name, summary="Talked.", status="current")
+        return Result("done", "done", 2, [], {})
+    monkeypatch.setattr(lib, "run_agent", agent)
+    api = SseApi([openai_sse("One."), openai_sse("Two.")])
+    try:
+        rt = openai_runtime(vault, tmp_path, api.url)
+        first, second = rt.new_thread("standard")["id"], rt.new_thread("standard")["id"]
+        finish(rt.start(first, "about banners"))
+        finish(rt.start(second, "about pity"))
+        rt.save_thread(first)
+        time.sleep(0.2)
+        rt.save_thread(second)
+        a, b = wait_filed(rt, first), wait_filed(rt, second)
+    finally:
+        api.close()
+    assert [r["name"] for r in rt.filing(first)] == [f"from-{a['name']}"]
+    assert [r["name"] for r in rt.filing(second)] == [f"from-{b['name']}"]
+    assert rt.undo_filing(first)["restored"] == [f"topics/from-{a['name']}.md"]
+    assert vault.resolve_link(f"from-{b['name']}") and wait_filed(rt, second)["notes"] == [f"from-{b['name']}"]
+    assert vault.check() == []
+
+
+def test_undo_leaves_notes_alone_that_changed_since(vault, tmp_path, monkeypatch):
+    api = SseApi([openai_sse("Hard pity is 90.")])
+    try:
+        rt, tid, saved = filed_conversation(vault, tmp_path, monkeypatch, api)
+    finally:
+        api.close()
+    with vault.transaction("agent:test", "later work"):
+        vault.edit_note("pity-rules", append="Soft pity starts at 75.")
+    assert {r["path"]: r["changed_since"] for r in rt.filing(tid)}["topics/pity-rules.md"] is True
+    result = rt.undo_filing(tid)
+    assert result["skipped"] == ["topics/pity-rules.md"]
+    assert "Soft pity starts at 75." in vault.read_text("topics/pity-rules.md")  # the later work is kept
+    assert "Pity was discussed" not in vault.read_text("topics/gacha.md")
+    assert "pity-rules" in vault.read_text("topics/index.md")
+    assert result["saved"]["notes"] == ["pity-rules"]  # it still cites the conversation
+
+
+def test_a_folder_the_filing_made_goes_with_it(vault, tmp_path, monkeypatch):
+    def agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
+        name = prompt.split("[[", 1)[1].split("]]", 1)[0]
+        with vault.transaction("agent:librarian", f"write [{job}]"):
+            vault.create_folder("projects/game", "Game", "The gacha game.")
+            vault.write_note("projects/game/pity-rules.md", "Pity rules", "How pity works.", f"[[{name}]]",
+                             sources=[name])
+            vault.edit_note(name, summary="Talked about the pity rules.", status="current")
+        return Result("done", "done", 2, [], {})
+    api = SseApi([openai_sse("Hard pity is 90.")])
+    try:
+        rt, tid, _ = filed_conversation(vault, tmp_path, monkeypatch, api, agent)
+    finally:
+        api.close()
+    assert [r["path"] for r in rt.filing(tid)] == ["projects/game/pity-rules.md"]
+    rt.undo_filing(tid)
+    assert not (vault.root / "projects" / "game").exists()
+    assert "game" not in vault.read_text("projects/index.md") and vault.check() == []
+
+
+def test_without_history_there_is_nothing_to_look_over(tmp_path, monkeypatch):
+    from aibrain.scaffold import init_vault
+    from aibrain.vault import Vault, VaultError
+    init_vault(tmp_path / "plain", "plain", git=False)
+    plain = Vault(tmp_path / "plain")
+    api = SseApi([openai_sse("Hard pity is 90.")])
+    try:
+        rt, tid, saved = filed_conversation(plain, tmp_path, monkeypatch, api)
+    finally:
+        api.close()
+    assert saved["notes"] == ["gacha", "pity-rules"] and rt.filing(tid) is None
+    with pytest.raises(VaultError):
+        rt.undo_filing(tid)
+
+
+def test_filing_api(vault, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    api = SseApi([openai_sse("Hard pity is 90."), openai_sse("More.")])
+    try:
+        rt, tid, saved = filed_conversation(vault, tmp_path, monkeypatch, api)
+        client = TestClient(create_app(rt))
+        assert client.get("/api/threads/nope/filing").status_code == 404
+        rows = client.get(f"/api/threads/{tid}/filing").json()
+        assert {r["name"] for r in rows} >= {"gacha", "pity-rules"}
+        diff = client.get(f"/api/threads/{tid}/filing/diff", params={"path": "topics/gacha.md"}).json()["diff"]
+        assert "+Pity was discussed" in diff
+        assert client.get(f"/api/threads/{tid}/filing/diff", params={"path": "../x"}).status_code == 400
+        undone = client.post(f"/api/threads/{tid}/filing/undo").json()
+        assert undone["saved"]["undone"] and len(undone["restored"]) == 3
+        assert client.post(f"/api/threads/{tid}/filing/undo").status_code == 409
+        assert client.get(f"/api/threads/{tid}/filing").json() is None
+        other = client.post("/api/threads", json={}).json()["id"]
+        assert client.get(f"/api/threads/{other}/filing").json() is None  # not saved at all
     finally:
         api.close()

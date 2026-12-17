@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { areaSlot, BrainGraph, counts, GraphNode, layout, linked, linkPath, matches, neighborhood } from "./graph";
+import {
+  areaSlot,
+  BrainGraph,
+  counts,
+  GraphNode,
+  layout,
+  linked,
+  linkPath,
+  matches,
+  neighborhood,
+  resolveNote,
+} from "./graph";
 
 const node = (id: string, kind: GraphNode["kind"], parent: string | null, title = id): GraphNode => ({
   id,
@@ -129,5 +140,22 @@ describe("areaSlot", () => {
     expect(areaSlot("inbox")).toBe(8);
     expect(areaSlot("recipes")).toBe(0);
     expect(areaSlot("")).toBe(0);
+  });
+});
+
+describe("resolveNote", () => {
+  it("finds a note by its name, whatever the case and with or without .md", () => {
+    expect(resolveNote(graph, "rates")).toBe("projects/rates.md");
+    expect(resolveNote(graph, " Rates.md ")).toBe("projects/rates.md");
+  });
+  it("finds a note by its path, and a folder by its own", () => {
+    expect(resolveNote(graph, "people/mia")).toBe("people/mia.md");
+    expect(resolveNote(graph, "projects")).toBe("projects/index.md");
+    expect(resolveNote(graph, "projects/")).toBe("projects/index.md");
+    expect(resolveNote(graph, "index")).toBe("index.md");
+  });
+  it("is null for a note the map doesn't have", () => {
+    expect(resolveNote(graph, "missing")).toBeNull();
+    expect(resolveNote(graph, "people/rates")).toBeNull();
   });
 });

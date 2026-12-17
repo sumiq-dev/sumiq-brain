@@ -61,6 +61,12 @@ agents:
   #   provider: anthropic
   #   model: claude-opus-5-5
   #   effort: medium
+
+# When chats go into the brain on their own. The Save button and asking the agent always work.
+# conversations:
+#   save: ask          # always: saved when you leave them, or after idle_minutes | ask: offered | never
+#   min_turns: 3       # shorter chats are left alone
+#   idle_minutes: 10   # with "always": how long a chat is quiet before it is saved
 """
 
 

@@ -4,6 +4,36 @@ conversations/, and the librarian files what is worth keeping into notes that ci
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+
+from ..settings import Settings, SettingsError
+
+MODES = ("always", "ask", "never")
+
+
+@dataclass(frozen=True)
+class Policy:
+    """When conversations go into the brain without the user pressing Save (`conversations:` in the
+    platform settings). The Save button and the agent's save_conversation tool work whatever this says."""
+    mode: str = "ask"          # always: saved on leaving, or once it has been quiet | ask: offered on leaving | never
+    min_turns: int = 3         # shorter conversations are neither saved nor offered
+    idle_minutes: float = 10   # always: how long a conversation is quiet before it is saved
+
+
+def policy(settings: Settings, recipe=None) -> Policy:
+    """The saving policy for a recipe's conversations: the settings, with the recipe's own `save` on top."""
+    conf = settings.extras.get("conversations") or {}
+    if not isinstance(conf, dict):
+        raise SettingsError("conversations: must be a mapping (save, min_turns, idle_minutes)")
+    mode = getattr(recipe, "save", None) or conf.get("save", Policy.mode)
+    if mode not in MODES:
+        raise SettingsError(f"conversations.save must be one of {', '.join(MODES)}, not {mode!r}")
+    try:
+        min_turns = max(1, int(conf.get("min_turns", Policy.min_turns)))
+        idle = max(0.0, float(conf.get("idle_minutes", Policy.idle_minutes)))
+    except (TypeError, ValueError):
+        raise SettingsError("conversations.min_turns and conversations.idle_minutes must be numbers")
+    return Policy(mode, min_turns, idle)
 
 # Things that must never reach the brain. Pattern matching can't catch every secret, but it catches
 # the ones that are recognizable as such.

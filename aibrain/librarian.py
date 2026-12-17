@@ -37,6 +37,12 @@ class Outcome:
     detail: str = ""
 
 
+def filing_job(name: str) -> str:
+    """The label on every change the librarian makes while filing a source, so the changes of one filing
+    can be told from everything else in the vault's history (see harness/review.py)."""
+    return f"filing {name}"
+
+
 def _log(msg: str) -> None:
     print(f"[librarian] {msg}", file=sys.stderr, flush=True)
 
@@ -185,7 +191,8 @@ class Librarian:
         started = time.monotonic()
         try:
             result = run_agent("librarian", _prompt(name, meta, source, brain_map), self.vault,
-                               self.settings, self.provider, self.model, self.import_roots)
+                               self.settings, self.provider, self.model, self.import_roots,
+                               job=filing_job(name))
         except (EngineError, SettingsError) as e:
             # The provider is unusable (not signed in, no key, unreachable): not this document's
             # fault, so no attempt is used up. The source stays a draft and is retried later.

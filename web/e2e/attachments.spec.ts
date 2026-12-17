@@ -71,6 +71,38 @@ test("an image goes to the model as an image", async ({ page }) => {
   await expect(answers(page).last()).toContainText("images: 1");
 });
 
+test("an image is shown in the conversation and opens whole", async ({ page }) => {
+  await open(page);
+  await attach(page, { name: "shot.png", mimeType: "image/png", buffer: PNG }, textFile("notes.txt", "words"));
+  await expect(pending(page).first().locator("img.attachment-peek")).toHaveAttribute("src", /^data:image\//);
+  await ask(page, "!attachments");
+
+  // The image itself, the document by its name.
+  const files = userMessages(page).last().locator(".attachment");
+  await expect(files).toHaveCount(2);
+  const thumb = files.first().getByRole("button", { name: "Open image shot.png" });
+  await expect(thumb.getByRole("img", { name: "shot.png" })).toHaveAttribute("src", /^data:image\//);
+  await expect(files.last()).toContainText("notes.txt");
+  await expect(files.last().locator("img")).toHaveCount(0);
+  // It is really drawn: the page's content policy lets it through.
+  expect(await thumb.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1);
+  await expectNoViolations(page);
+
+  await thumb.click();
+  const viewer = page.getByRole("dialog", { name: "shot.png" });
+  await expect(viewer.getByRole("img", { name: "shot.png" })).toHaveAttribute("src", /^data:image\/png/);
+  await expect(viewer).toContainText("shot.png · 70 B");
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+
+  // Still shown after a reload, loaded with the token.
+  await page.reload();
+  await expect(userMessages(page).last().getByRole("img", { name: "shot.png" })).toHaveAttribute(
+    "src",
+    /^data:image\//,
+  );
+});
+
 test("several files at once, one taken out again before sending", async ({ page }) => {
   await open(page);
   await attach(page, textFile("keep.txt", "kept"), textFile("drop.txt", "dropped"), {

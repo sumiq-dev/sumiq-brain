@@ -83,6 +83,39 @@ def cli_web_sources(name: str, args: dict, output: str) -> list[dict]:
     return sources
 
 
+_MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+_BARE_URL = re.compile(r"(?<![\](])https?://[^\s<>)\]]+")
+
+
+def cited_links(text: str) -> list[dict]:
+    """The web pages an answer names: its markdown links, then addresses written out. For models whose own
+    search doesn't report what it found (Codex), the answer's citations are the sources there are."""
+    sources, seen = [], set()
+    for title, url in _MD_LINK.findall(text):
+        if url not in seen:
+            seen.add(url)
+            sources.append({"url": url, "title": "" if title.startswith("http") else title.strip(), "kind": "result"})
+    for url in _BARE_URL.findall(text):
+        url = url.rstrip(".,;:!?")
+        if url not in seen:
+            seen.add(url)
+            sources.append({"url": url, "title": "", "kind": "result"})
+    return sources
+
+
+def codex_web_result(item: dict) -> dict:
+    """A tool_result event for one step of Codex's own web search. Codex says what it did (searched, opened
+    a page, looked for text in a page), not what a search found: so only an opened page is a source."""
+    action = item.get("action") if isinstance(item.get("action"), dict) else {}
+    url = str(action.get("url") or "")
+    query = str(action.get("query") or item.get("query") or "")
+    event = {"type": "tool_result", "id": item.get("id"), "name": "", "is_error": False, "server": True,
+             "output": f"opened {url}" if url else f"searched for: {query}" if query else "searched the web"}
+    if url.startswith("http"):
+        event["sources"] = [{"url": url, "title": "", "kind": "page"}]
+    return event
+
+
 class ChatEngine:
     def __init__(self, spec: AgentSpec, toolbox: Toolbox, emit: Emit, cancel: threading.Event,
                  workdir: Path):
@@ -514,6 +547,8 @@ class CodexChat(ChatEngine):
             usage: dict = {}
             errors: list[str] = []
             answered = False
+            searches: list[str] = []   # ids of this turn's web searches, in order
+            cited: set[str] = set()    # pages already listed as sources
             for line in proc.stdout:
                 try:
                     event = json.loads(line)
@@ -524,11 +559,25 @@ class CodexChat(ChatEngine):
                     state["codex_thread"] = event["thread_id"]
                 elif kind == "item.completed" and item.get("type") == "agent_message" and \
                         (item.get("text") or "").strip():
+                    # After a search, the pages the answer cites are its sources: Codex reports no results.
+                    links = [x for x in cited_links(item["text"]) if x["url"] not in cited] if searches else []
+                    if links:
+                        cited.update(x["url"] for x in links)
+                        self.emit({"type": "tool_result", "id": searches[-1], "name": "", "is_error": False,
+                                   "server": True, "output": "cited in the answer:\n" + _source_lines(links),
+                                   "sources": links})
                     self.emit({"type": "text", "delta": ("\n\n" if answered else "") + item["text"].strip()})
                     answered = True
-                elif kind == "item.started" and item.get("type") == "web_search":
-                    self.emit({"type": "tool_call", "id": item.get("id"), "name": "web_search",
-                               "args": {"query": item.get("query", "")}, "server": True})
+                elif kind in ("item.started", "item.completed") and item.get("type") == "web_search":
+                    call_id = item.get("id") or f"search-{len(searches) + 1}"
+                    if call_id not in searches:  # some versions only report the finished search
+                        searches.append(call_id)
+                        self.emit({"type": "tool_call", "id": call_id, "name": "web_search",
+                                   "args": {"query": item.get("query", "")}, "server": True})
+                    if kind == "item.completed":
+                        result = codex_web_result({**item, "id": call_id})
+                        cited.update(x["url"] for x in result.get("sources", []))
+                        self.emit(result)
                 elif kind == "turn.completed":
                     usage = self._turn_usage(state, event.get("usage") or {}, resumed=bool(thread_id))
                 elif kind in ("error", "turn.failed"):

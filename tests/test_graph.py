@@ -68,6 +68,18 @@ def test_read_note_returns_the_text_and_nothing_but_notes(vault, run):
             read_note(vault, bad)
 
 
+def test_read_note_takes_what_a_wikilink_says(vault, run):
+    write(run, "topics/pity.md", "Pity", body="Hard pity is 90.")
+    for ref in ("pity", "Pity", "topics/pity", "pity.md"):
+        assert read_note(vault, ref)["id"] == "topics/pity.md"
+    assert read_note(vault, "topics")["id"] == "topics/index.md"  # a folder is its index
+    assert read_note(vault, "index")["id"] == "index.md"
+    note = read_note(vault, "pity")
+    assert note["type"] == "note" and note["updated"]
+    with pytest.raises(VaultError):
+        read_note(vault, "no-such-note")
+
+
 def test_graph_api(vault, run, tmp_path):
     from fastapi.testclient import TestClient
 

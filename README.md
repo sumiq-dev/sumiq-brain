@@ -141,13 +141,19 @@ conversation. Without Docker, point `web.searxng_url` in the settings (or `BRAIN
 SearXNG that has `json` in its `search.formats`.
 
 **Sources.** An answer that used the web lists the pages it drew on as links under it: the pages the
-agent read, and the search results it names. (ChatGPT subscription models search on OpenAI's side and
-report only the query, so they show no sources.)
+agent read, and the search results it names. ChatGPT subscription models search on OpenAI's side and
+report what they opened but not what a search found, so their sources are the pages they opened and the
+links the answer itself cites.
+
+**Notes in the chat.** A note the agent names (`[[note-name]]`) is a chip: click it and the note opens
+beside the conversation. Links inside the note lead on, **Back** returns, and **Show on map** opens the
+same note in the Brain view. The address keeps the open note, so a reload comes back to it.
 
 **Attach files.** The paperclip in the message box, dropping files on it, or pasting attaches up to
 10 files (25 MB each) to a message. Documents (PDF, Word, PowerPoint, Excel, HTML, text, code) are read
 with the same extractors as the inbox, so every model gets their text; long ones are read in slices.
 Images (PNG, JPEG, GIF, WebP, up to 5 MB) go to the model as images, which needs a model that can see.
+In the conversation an image is shown small; a click opens it whole.
 Attached files stay with the conversation, outside the brain, until you ask the agent to keep one
 ("file this in my brain").
 
@@ -161,6 +167,29 @@ date. If no model is available for the librarian, the transcript is still saved 
 again later (by the inbox watcher, or **File now**).
 You can also ask for it in the chat ("save this conversation to my brain"): the agent then saves it
 once its answer is complete, the same way as the button. In read-only access it can't.
+
+When the librarian is done, the panel behind **In the brain** opens and lists what it changed: each
+note it created, updated or removed, with the lines added and removed (click the numbers for the
+difference). **Undo filing** puts those notes back as they were, in a new commit; the transcript stays,
+and the conversation is filed again only when you press **File now**. A note that someone changed again
+after the filing is left as it is and named. This reads the vault's git history, so it needs git in the
+vault. The day's journal line is listed on its own and doesn't count as a note.
+
+**Saving on its own.** By default, leaving a conversation of three messages or more that isn't (all) in
+the brain shows a quiet question above the conversation: **Save** or **Not now** (asked again only when
+the conversation has gone on). The platform settings change that:
+
+```yaml
+conversations:
+  save: ask          # always | ask | never
+  min_turns: 3       # shorter chats are left alone
+  idle_minutes: 10   # with "always": saved after this long without a new message
+```
+
+With `always` a conversation is saved when you leave it, or after `idle_minutes` of quiet (so closing the
+tab is enough). Only conversations answered since the harness started are saved this way: switching it
+on never files a backlog of old chats. A recipe can set its own `save:`. Read-only conversations are
+never saved without asking. The button and asking the agent work whatever the setting is.
 
 **Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
 in 3D: the folders around the root, every note near its folder, and the links between notes. Click a

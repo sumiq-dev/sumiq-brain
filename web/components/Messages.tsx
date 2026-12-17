@@ -1,40 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { Item, Source } from "@/lib/api";
-import { argSummary, tokens, withNoteLinks } from "@/lib/format";
+import { argSummary, tokens } from "@/lib/format";
 import { hostOf, sourcesByAnswer } from "@/lib/sources";
 import { AttachedFiles } from "./Attachments";
-
-export function Markdown({ text }: { text: string }) {
-  return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a({ href, children }) {
-            if (href?.startsWith("#note:")) {
-              return (
-                <span className="note-chip" title={decodeURIComponent(href.slice(6))}>
-                  {children}
-                </span>
-              );
-            }
-            return (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
-        {withNoteLinks(text)}
-      </ReactMarkdown>
-    </div>
-  );
-}
+import { Markdown } from "./Notes";
 
 const TOOL_LABELS: Record<string, string> = {
   read_index: "Read index",

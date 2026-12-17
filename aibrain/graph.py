@@ -65,11 +65,14 @@ def build_graph(vault: Vault, limit: int = MAX_NODES) -> dict:
         return {"nodes": nodes, "edges": edges, "total": total, "truncated": total > len(nodes)}
 
 
-def read_note(vault: Vault, path: str) -> dict:
-    """One note for the detail panel: its text without the frontmatter."""
+def read_note(vault: Vault, ref: str) -> dict:
+    """One note for the detail panel: its text without the frontmatter. `ref` is a note's path, or what
+    a wikilink says: a note's name, or a folder's path (its index)."""
     with vault.lock:
         vault.entries()  # pick up edits made outside the app
+        path = vault.resolve(ref)
         entry = vault.entry(path)  # only registered notes: no other file can be read through this
         if entry.error:
             raise VaultError(f"'{path}' can't be read: {entry.error}")
-        return {"id": path, "title": entry.title, "summary": entry.summary, "body": vault.load(path).body}
+        return {"id": path, "title": entry.title, "summary": entry.summary, "body": vault.load(path).body,
+                "type": str(entry.meta.get("type") or ""), "updated": str(entry.meta.get("updated") or "")}

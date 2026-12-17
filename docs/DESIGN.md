@@ -302,16 +302,20 @@ Agent conversations (in the platform, or Claude Code via MCP) can be saved into 
 2. The **librarian ingests it like a source**: it writes the folder note with a summary, then extracts decisions, facts, todos and preferences into the relevant notes, citing the conversation (`[[2026-11-01-design-ai-brain]]`).
 3. A line is added to the day's `journal/` note: what was discussed, with a link.
 
-**Implementation (harness):** saving is a button in the web UI (`POST /api/threads/<id>/save`), and the agent's `save_conversation` tool, which saves when the answer that called it is complete. The transcript is written at once (`Vault.save_conversation`, `aibrain/harness/saving.py`), and the librarian files it in a background thread. The folder note is a draft until the librarian has summarized it, so an unfiled conversation is retried by the inbox watcher like any pending source. Saving again replaces the transcript and files only what is new. Saving automatically, and the settings below, are not built yet.
+**Implementation (harness):** saving is a button in the web UI (`POST /api/threads/<id>/save`), and the agent's `save_conversation` tool, which saves when the answer that called it is complete. The transcript is written at once (`Vault.save_conversation`, `aibrain/harness/saving.py`), and the librarian files it in a background thread. The folder note is a draft until the librarian has summarized it, so an unfiled conversation is retried by the inbox watcher like any pending source. Saving again replaces the transcript and files only what is new.
 
-Planned settings (in the platform config):
+**Saving without the button** (`Runtime.leave`, `Runtime.autosave`). The web UI reports when the user leaves a conversation. By the policy below, the conversation is then saved (`always`), or the user is asked once per state of the conversation (`ask`), or nothing happens (`never`). With `always`, a conversation that has been quiet for `idle_minutes` is saved too, so closing the tab is enough; only conversations answered since the harness started are considered, so switching it on never files a backlog. A read-only conversation is never saved without asking.
 
 ```yaml
-conversations:
-  save: ask            # always | ask | never — per agent overridable
-  keep_transcript: true  # false = only distilled notes are kept, transcript discarded
-  min_turns: 3         # skip trivial chats
+conversations:           # platform settings; a recipe can set its own `save`
+  save: ask              # always | ask | never
+  min_turns: 3           # skip trivial chats
+  idle_minutes: 10       # always: quiet time before a conversation is saved
 ```
+
+Not built: `keep_transcript: false` (keep only the distilled notes).
+
+**Review and undo** (`aibrain/harness/review.py`). Every change the librarian makes while filing carries the filing in its commit message (`… [filing <name>]`, from `tools.Context.job`), after a `start filing <name>` commit. So what a filing changed is read from the vault's git history, with nothing stored elsewhere, and concurrent work is not mixed in. The UI lists the notes created, updated and removed, with a diff per note. Undo restores each file to what it was before the filing's first change to it, as a new commit by `user`; a note changed again since is left alone and reported. The conversation's note becomes a draft with no attempts left and `filing_undone`, so the inbox watcher leaves it until the user saves or files it again. Needs git in the vault.
 
 Conversation transcripts fall under the same `local_only_paths` rules when they touch sensitive areas.
 

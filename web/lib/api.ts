@@ -64,8 +64,27 @@ export type Saved = {
   detail: string; // why it is waiting
   summary: string;
   notes: string[];
+  journal: string[]; // the day's journal note, which got a line about it
+  undone: boolean; // the user took the filing back: the transcript is there, the notes are as before
   up_to_date: boolean; // no messages since it was saved
 };
+
+/** One note the librarian touched when it filed a conversation. */
+export type FilingChange = {
+  path: string;
+  name: string;
+  title: string;
+  type: string;
+  change: "created" | "updated" | "removed";
+  added: number; // lines
+  removed: number;
+  changed_since: boolean; // someone changed it after the filing: undo leaves it as it is
+};
+
+export type Undone = { restored: string[]; skipped: string[]; saved: Saved };
+
+/** What leaving a conversation led to: nothing, saved into the brain, or the question whether to save it. */
+export type Left = { action: "none" | "ask" | "saved"; again?: boolean; saved?: Saved };
 
 /** A web page behind a tool result: one that was read ("page") or a search result ("result"). */
 export type Source = { url: string; title?: string; kind?: "page" | "result" };
@@ -122,7 +141,8 @@ export type Login = {
   message: string;
 };
 
-export type Note = { id: string; title: string; summary: string; body: string };
+/** A note as the brain holds it. `id` is its path in the vault. */
+export type Note = { id: string; title: string; summary: string; body: string; type: string; updated: string };
 
 export class Unauthorized extends Error {}
 
@@ -160,6 +180,14 @@ export const api = {
     ),
   save: (id: string) => request<Saved>(`/api/threads/${id}/save`, { method: "POST" }),
   saved: (id: string) => request<Saved | null>(`/api/threads/${id}/saved`),
+  /** What the librarian changed when it last filed this conversation; null when that isn't known. */
+  filing: (id: string) => request<FilingChange[] | null>(`/api/threads/${id}/filing`),
+  filingDiff: (id: string, path: string) =>
+    request<{ diff: string }>(`/api/threads/${id}/filing/diff?path=${encodeURIComponent(path)}`),
+  undoFiling: (id: string) => request<Undone>(`/api/threads/${id}/filing/undo`, { method: "POST" }),
+  /** The user left this conversation: by the saving policy it was saved, or the user is to be asked. */
+  leave: (id: string) => request<Left>(`/api/threads/${id}/leave`, { method: "POST" }),
+  declineSave: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}/save/decline`, { method: "POST" }),
   newThread: (recipe: string, options?: Partial<ThreadOptions>) =>
     request<Thread & { options: ThreadOptions }>("/api/threads", {
       method: "POST",
@@ -179,9 +207,17 @@ export const api = {
       body: file,
       headers: { "Content-Type": "application/octet-stream" },
     }),
+  /** An attached image's bytes. (An <img> can't fetch it: the token goes in a header.) */
+  image: async (id: string): Promise<Blob> => {
+    const res = await fetch(`/api/uploads/${id}/image`, { headers: headers() });
+    if (res.status === 401) throw new Unauthorized("unauthorized");
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
   deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${id}`, { method: "DELETE" }),
   cancel: (runId: string) => request<{ cancelled: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   graph: () => request<BrainGraph>("/api/graph"),
+  /** A note by its path, or by what a link says: its name, or a folder's path. */
   note: (path: string) => request<Note>(`/api/notes/${path.split("/").map(encodeURIComponent).join("/")}`),
   accounts: () => request<Account[]>("/api/accounts"),
   startLogin: (kind: string) => request<Login>(`/api/accounts/${kind}/login`, { method: "POST" }),

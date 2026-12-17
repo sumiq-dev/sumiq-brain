@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("serve", help="run the MCP server on stdio (for a local client)")
     vault_arg(p)
     p.add_argument("--actor", help="name recorded for changes (default: derived from the MCP client)")
+    p.add_argument("--job", default="", help="what the agent is working on, recorded with each change")
     p.add_argument("--import-root", action="append", type=Path, default=[],
                    help="extra folder add_source may read files from (repeatable)")
     p.add_argument("--tools", help="comma-separated subset of tools to expose (default: all)")
@@ -116,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             unknown = set(tools or []) - set(TOOLS)
             if unknown:
                 raise VaultError(f"unknown tool(s): {', '.join(sorted(unknown))}")
-            ctx = Context(actor=args.actor or "agent:mcp", import_roots=args.import_root + _env_roots())
+            ctx = Context(actor=args.actor or "agent:mcp", job=args.job, import_roots=args.import_root + _env_roots())
             McpServer(Vault(args.vault), ctx, actor_fixed=bool(args.actor), tools=tools).serve()
 
         elif args.command == "serve-http":

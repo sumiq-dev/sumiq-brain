@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -178,12 +178,55 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         except (ValueError, VaultError) as e:
             raise HTTPException(400, str(e))
 
+    # Saving without the button (see Runtime.leave): the UI reports when the user leaves a conversation.
+    @app.post("/api/threads/{tid}/leave", dependencies=api)
+    def leave_thread(tid: str):
+        try:
+            return runtime.leave(tid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        except (ValueError, VaultError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/threads/{tid}/save/decline", dependencies=api)
+    def decline_save(tid: str):
+        try:
+            runtime.decline_save(tid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return {"ok": True}
+
     @app.get("/api/threads/{tid}/saved", dependencies=api)
     def saved_thread(tid: str):
         t = runtime.store.thread(tid)
         if t is None:
             raise HTTPException(404, "unknown thread")
         return runtime.saved(t)
+
+    # Looking over what the librarian filed, and taking it back (see review.py).
+    def filing_call(fn, *args):
+        try:
+            return fn(*args)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        except VaultError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/threads/{tid}/filing", dependencies=api)
+    def filing(tid: str):
+        return filing_call(runtime.filing, tid)
+
+    @app.get("/api/threads/{tid}/filing/diff", dependencies=api)
+    def filing_diff(tid: str, path: str):
+        return {"diff": filing_call(runtime.filing_diff, tid, path)}
+
+    @app.post("/api/threads/{tid}/filing/undo", dependencies=api)
+    def undo_filing(tid: str):
+        return filing_call(runtime.undo_filing, tid)
 
     @app.patch("/api/threads/{tid}", dependencies=api)
     def update_thread(tid: str, body: dict):
@@ -215,6 +258,18 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
             return public(await asyncio.to_thread(runtime.attachments.add, name, bytes(data)))
         except AttachmentError as e:
             raise HTTPException(400, str(e))
+
+    @app.get("/api/uploads/{aid}/image", dependencies=api)
+    def upload_image(aid: str):
+        """An attached image, for the chat to show. Only images: other files are never sent back."""
+        try:
+            meta = runtime.attachments.get(aid)
+        except AttachmentError as e:
+            raise HTTPException(404, str(e))
+        if meta["kind"] != "image":
+            raise HTTPException(404, "not an image")
+        return FileResponse(runtime.attachments.path(meta), media_type=meta["mime"],
+                            headers={"Cache-Control": "private, max-age=86400"})
 
     @app.delete("/api/uploads/{aid}", dependencies=api)
     def delete_upload(aid: str):
@@ -300,6 +355,7 @@ def serve(runtime: Runtime, host: str = "127.0.0.1", port: int = 8780) -> None:
         raise SystemExit("refusing to serve the harness without a token: set BRAIN_TOKEN "
                          "(in Docker: in .env, or start with ./docker/up.sh to load it from KeePassXC)")
     web = default_web_dir()
+    runtime.start_autosave()
     print(f"harness{' and web UI' if web else ''} on http://{host}:{port}", file=sys.stderr, flush=True)
     uvicorn.run(create_app(runtime, token, web), host=host, port=port, log_level="warning",
                 server_header=False)
