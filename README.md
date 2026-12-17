@@ -246,6 +246,44 @@ repository. The projects folder is `./data/workspaces` with Docker (`/workspaces
   searching the folder, and it is told to correct the map when it moves things. The window shows how
   many commits were made since the map was written; **Refresh map** brings it up to date.
 
+**Code on your own computer** is reached through the **connector**, a small program you run on that
+computer. The app (in Docker, or on a server) can't see your folders, and mounting them would tie it to
+one machine's paths. The connector instead does the file and command work where the files are:
+
+```bash
+pipx install git+https://github.com/sumiq-dev/sumiq-brain    # once; needs Python 3.11 or later
+brain connect http://localhost:3000 --code ABCD-EFGH --background   # the code: Manage projects, Connect a computer
+brain connect --stop                                         # end the background connector, also at login
+brain connect                                                # without --background: connected while this runs
+```
+
+- **Any folder you can open** can then be picked in the app (Manage projects, "A folder on this
+  machine", Where: your computer), by its normal path. That includes a USB stick or network drive while
+  it is attached. Nothing is copied or mounted, and it works the same on Linux, macOS and Windows.
+- **Git uses that computer's own sign-in**, so agents pull, commit and push exactly as you would there.
+- **`--only ~/code`** (repeatable) limits what the app can reach on that computer to those folders.
+- **The connection starts at your computer**, so no port is opened on it. The app gives each computer a
+  token of its own when it is paired with the one-time code, and keeps only a hash of it. **Remove** in
+  the Computers list cuts a computer off at once.
+- **`--background`** keeps it connected without a terminal: it is started at once and at every login, and
+  restarted if it stops (a systemd user service on Linux, a LaunchAgent on macOS, a Startup entry on
+  Windows; only Linux has been run for real). What it shares (`--only`) is remembered.
+- **While the connector isn't running**, projects on that computer say so and their tools fail with a
+  clear message.
+
+A project on a connected computer works like any other: its own conversations, its place in the brain,
+its code map. What agents may do there is decided in the app (the project's folder, your approvals).
+File tools stay inside the project's folder; a shell command you approve runs as you on that computer.
+
+**GitHub for projects inside the app.** Projects that live in the app's own projects folder (new or
+cloned ones) have no sign-in of yours. For those, sign in under **Accounts** (GitHub, with a one-time
+code you enter on github.com). The sign-in is kept by the GitHub CLI in `data/home`; repositories cloned
+over SSH are pulled and pushed over https with it, and commits get your GitHub name and no-reply address
+unless git already has a name.
+
+In every project the agent is told to commit when work is done and you want it kept, to push and pull
+when you ask, and never to add itself as author.
+
 **Remove** only takes the project off the list: the folder and the notes stay. Which folders are
 projects is kept in `projects.yaml` next to the settings, not in the brain.
 

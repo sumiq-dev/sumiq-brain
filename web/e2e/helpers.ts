@@ -23,6 +23,8 @@ export const fileText = (file: string) => readFileSync(file, "utf8");
 
 /** Plays the user entering the device code on OpenAI's page (see e2e/stack/fake_codex.py). */
 export const approveCodexDevice = () => writeFileSync(path.join(STACK, "cli", "codex.approve"), "");
+/** The user entered the one-time code on GitHub's page (see e2e/stack/fake_gh.py). */
+export const approveGithubDevice = () => writeFileSync(path.join(STACK, "cli", "github.approve"), "");
 
 /** A short random word, so every test recognizes its own messages and files on the shared server. */
 export const unique = () => Math.random().toString(36).slice(2, 8);

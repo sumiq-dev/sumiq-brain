@@ -149,6 +149,9 @@ class Runtime:
         for p in settings.providers.values():  # a configured CLI path also applies to signing in
             if p.kind in ("claude_code", "codex") and p.options.get("command"):
                 commands["claude" if p.kind == "claude_code" else "codex"] = p.options["command"]
+        github = settings.extras.get("github")
+        if isinstance(github, dict) and github.get("command"):  # another GitHub CLI than the one on the PATH
+            commands["github"] = str(github["command"])
         self.accounts = Accounts(commands)
         self.runs: dict[str, Run] = {}
         self._active: dict[str, str] = {}  # thread id -> running run id
@@ -173,10 +176,13 @@ class Runtime:
             tid = self._mapping.get(project.id)
             projects.append({**self.projects.status(project), "mapping": bool(tid) and tid in self._active,
                              "map_thread": tid or project.mapped.get("thread")})
-        return {"root": str(self.projects.root), "folders": self.projects.unused_folders(), "projects": projects}
+        return {"root": str(self.projects.root), "roots": [str(r) for r in self.projects.roots],
+                "folders": self.projects.unused_folders(), "projects": projects, "git": self.accounts.git_identity(),
+                "machines": self.projects.connectors.list()}
 
-    def add_project(self, name: str, folder: str | None = None, git_url: str | None = None) -> dict:
-        project = self.projects.add(name, folder, git_url)
+    def add_project(self, name: str, folder: str | None = None, git_url: str | None = None,
+                    machine: str | None = None) -> dict:
+        project = self.projects.add(name, folder, git_url, machine)
         self._refresh_projects()
         return self.projects.status(project)
 
@@ -190,7 +196,10 @@ class Runtime:
         ordinary conversation in the project, so it can be watched, stopped and read afterwards; it may
         read the project's files and write to the brain, and nothing else."""
         project = self.projects.get(pid)
-        if not project.folder.is_dir():
+        state = self.projects.status(project)
+        if state["offline"]:
+            raise ProjectError(f"{state['machine_name']} is not connected: start `brain connect` on it")
+        if state["missing"]:
             raise ProjectError(f"the folder {project.folder} is gone")
         with self._lock:
             if self._mapping.get(pid) in self._active:
@@ -479,7 +488,8 @@ class Runtime:
             attached.update({f["id"]: f for f in files})
             prompt = "\n\n".join(p for p in (self.attachments.prompt(files, can_file=not read_only), text) if p)
             if "system" not in state:  # frozen per thread
-                about = self.projects.context(self.projects.get(base.project)) if base.project else ""
+                about = self.projects.context(self.projects.get(base.project),
+                                              self.accounts.git_identity()) if base.project else ""
                 state["system"] = build_system(recipe, self.vault, read_only, about)
             caps = options.capabilities(opts)
             if state.get("caps", caps) != caps:  # tell the agent when its access changed
@@ -502,7 +512,7 @@ class Runtime:
             toolbox = Toolbox(self.vault, recipe, f"agent:{base.id}", emit, self.broker, run.id, run.cancel,
                               self.searxng_url, read_only=read_only, auto_approve=opts["access"] == "auto",
                               import_roots=[self.attachments.folder(aid) for aid in attached], attachments=texts,
-                              save_conversation=save_asked.set)
+                              save_conversation=save_asked.set, files=self.projects.files(base.machine))
             if state.get("maps"):  # mapping reads the project and writes the brain: the code stays as it is
                 for name in ("fs_write", "fs_edit", "run_command", "save_conversation"):
                     toolbox.tools.pop(name, None)

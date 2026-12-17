@@ -76,7 +76,8 @@ agents:
 # Projects (Projects in the chat's sidebar) are folders of code inside one folder. In Docker that is
 # /workspaces (./data/workspaces on your machine). Running without Docker, point it at your repositories.
 # projects:
-#   root: ~/repos
+#   root: ~/repos              # where new and cloned projects are made
+#   roots: [~/work, ~/code]    # other folders whose subfolders can be added as projects
 """
 
 

@@ -7,6 +7,7 @@ import {
   finished,
   open,
   sidebarThread,
+  toolMessage,
   unique,
   vaultFile,
 } from "./helpers";
@@ -31,9 +32,34 @@ test("a project is added, mapped into the brain, worked in and removed", async (
 
   const window = await openProjects(page);
   await expectNoViolations(page);
-  // Code that is in the projects folder already can be picked; a repository can be cloned.
-  await window.getByRole("radio", { name: "A folder that is there" }).check();
-  await expect(window.getByLabel(/^Folder in /).locator("option")).toHaveText(["sample-shop"]);
+  // Code that is on the machine already is picked by walking to its folder. The app reaches its own projects
+  // folder and the folders it was given.
+  await window.getByRole("radio", { name: "An existing folder" }).check();
+  const browser = window.getByRole("group", { name: "Pick a folder" });
+  await expect(browser).toContainText("Folders the app can reach");
+  await expect(browser.locator(".folder-list button")).toHaveCount(2);
+  await expect(window.getByRole("button", { name: "Add project" })).toBeDisabled();
+  await browser.getByRole("button", { name: /\/code$/ }).click();
+  await browser.getByRole("button", { name: "games" }).click();
+  await expect(browser.getByRole("button", { name: "kr-game git repository" })).toBeVisible();
+  await browser.getByRole("button", { name: "kr-game git repository" }).click();
+  await expect(browser).toContainText(/“Add project” adds .*\/code\/games\/kr-game \(a git repository\)\./);
+  await expectNoViolations(page);
+  await window.getByLabel("Name (default: the folder's)").fill(`Game ${word}`);
+  await window.getByRole("button", { name: "Add project" }).click();
+  const game = window.getByRole("listitem", { name: `Game ${word}` });
+  await expect(game).toContainText("code/games/kr-game");
+  await expect(game).toContainText("Pushes to git@github.com:someone/kr-game.git");
+  // Its folder can't be made a project twice; then it is taken off the list again (the folder stays).
+  await expect(browser.getByRole("button", { name: `kr-game project: Game ${word}` })).toBeVisible();
+  page.once("dialog", (confirm) => confirm.accept());
+  await game.getByRole("button", { name: `Remove Game ${word}` }).click();
+  await expect(game).toHaveCount(0);
+  await browser.getByRole("button", { name: "Up one folder" }).click();
+  await browser.getByRole("button", { name: "Up one folder" }).click();
+  await expect(browser).toContainText("Folders the app can reach");
+
+  // A repository can be cloned, over https only.
   await window.getByRole("radio", { name: "Clone a repository" }).check();
   await window.getByLabel("Repository address (https)").fill("git@example.com:someone/project.git");
   await window.getByLabel("Name", { exact: true }).fill(`Bad ${word}`);
@@ -113,4 +139,62 @@ test("a project is added, mapped into the brain, worked in and removed", async (
   await expect(window).toHaveCount(0);
   await expect(scopes(page).getByRole("button", { name })).toHaveCount(0);
   await expect(scopes(page).getByRole("button", { name: "No project" })).toHaveAttribute("aria-current", "true");
+});
+
+test("a folder on the user's own computer becomes a project through the connector", async ({ page, request }) => {
+  await open(page);
+  const word = unique();
+  const name = `Laptop game ${word}`;
+  const window = await openProjects(page);
+
+  // The computers that run the connector are listed; connecting another one shows the command to run there.
+  const computers = window.getByRole("region", { name: "Computers" });
+  await expect(computers.getByRole("listitem", { name: "Test laptop" })).toContainText("Linux · connected");
+  await computers.getByRole("button", { name: "Connect a computer" }).click();
+  await expect(computers.locator(".machine-command")).toHaveText(
+    /^brain connect http:\/\/127\.0\.0\.1:\d+ --code [A-Z2-9]{4}-[A-Z2-9]{4} --background$/,
+  );
+  await expect(computers).toContainText("The code works once, for 10 minutes.");
+  await expect(computers).toContainText("stays connected without a terminal, also after a restart");
+  await expectNoViolations(page);
+
+  // A computer that connects with the code appears by itself; one that is gone can be removed.
+  const code = /--code (\S+)/.exec((await computers.locator(".machine-command").textContent()) ?? "")?.[1];
+  const paired = await request.post("/api/connector/pair", {
+    data: { code, name: `Old desktop ${word}`, system: "Windows", version: 1 },
+  });
+  expect(paired.ok()).toBe(true);
+  const old = computers.getByRole("listitem", { name: `Old desktop ${word}` });
+  await expect(old).toContainText("Windows · not connected");
+  await expect(computers.locator(".machine-command")).toHaveCount(0);
+  page.once("dialog", (confirm) => confirm.accept());
+  await old.getByRole("button", { name: `Remove Old desktop ${word}` }).click();
+  await expect(old).toHaveCount(0);
+
+  // Its folders are walked like the app's own, starting from what that computer shares.
+  await window.getByRole("radio", { name: "An existing folder" }).check();
+  const browser = window.getByRole("group", { name: "Pick a folder" });
+  await browser.getByLabel("Where").selectOption({ label: "Test laptop" });
+  await expect(browser).toContainText("This computer's places");
+  await browser.getByRole("button", { name: /\/code$/ }).click();
+  await browser.getByRole("button", { name: "games" }).click();
+  await browser.getByRole("button", { name: /^kr-game/ }).click();
+  await window.getByLabel("Name (default: the folder's)").fill(name);
+  await window.getByRole("button", { name: "Add project" }).click();
+  const project = window.getByRole("listitem", { name });
+  await expect(project).toContainText("Test laptop: ");
+  await expect(project).toContainText("Pushes to git@github.com:someone/kr-game.git");
+
+  // A conversation in it reads and changes the files on that computer.
+  await project.getByRole("button", { name: "New chat" }).click();
+  await expect(page.locator(".msg.user")).toHaveCount(0);
+  await ask(page, toolMessage("fs_read", { path: "README.md" }));
+  await expect(answers(page).last()).toContainText("# KR game");
+  await ask(page, "!context");
+  await expect(answers(page).last()).toContainText(`project: ${name}`);
+
+  await openProjects(page);
+  page.once("dialog", (confirm) => confirm.accept());
+  await project.getByRole("button", { name: `Remove ${name}` }).click();
+  await expect(project).toHaveCount(0);
 });

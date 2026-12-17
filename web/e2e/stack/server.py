@@ -2,7 +2,7 @@
 
 Everything is the real thing (the `brain harness` command, its HTTP API, the toolbox, the vault and
 the built web UI) except the models: an OpenAI-compatible server in this process answers from a
-script, and `fake_claude.py` / `fake_codex.py` stand in for the vendors' CLIs. Web searches go to a
+script, and `fake_claude.py` / `fake_codex.py` / `fake_gh.py` stand in for the vendors' CLIs. Web searches go to a
 stand-in for SearXNG in this process. Nothing leaves the machine.
 
     python e2e/stack/server.py [--port 4180]
@@ -29,6 +29,8 @@ to that note.
 
 It is the gardener too: it takes the brackets off links that lead nowhere and fixes nothing else.
 
+A real connector runs in this process too, as the user's computer "Test laptop", sharing e2e/.stack/code.
+
 And it maps projects: asked to map one, it lists the project's folder and writes a short code map note.
 """
 
@@ -39,6 +41,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -227,7 +230,7 @@ class ScriptedModel(BaseHTTPRequestHandler):
                 self._chunk(model, {}, "tool_calls", usage)
             else:
                 if last["role"] == "tool":
-                    pieces = ["Tool said: ", text[:600]]
+                    pieces = ["Tool said: ", text[:3000]]  # room for an index that other tests added entries to
                 elif command == "!slow":
                     pieces = [f"tick {n} " for n in range(1, 41)]
                 elif command == "!markdown":
@@ -287,9 +290,16 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     from aibrain.scaffold import init_vault
 
     shutil.rmtree(STATE, ignore_errors=True)
-    paths = {part: STATE / part for part in ("vault", "config", "harness", "workspace", "workspaces", "cli")}
-    for part in ("config", "harness", "workspace", "workspaces", "cli"):
+    paths = {part: STATE / part for part in ("vault", "config", "harness", "workspace", "workspaces", "code", "cli")}
+    for part in ("config", "harness", "workspace", "workspaces", "code", "cli"):
         paths[part].mkdir(parents=True)
+    # Code "elsewhere on the machine": a second folder the app was given, with a cloned repository in it.
+    game = paths["code"] / "games" / "kr-game"
+    game.mkdir(parents=True)
+    (game / "README.md").write_text("# KR game\n", encoding="utf-8")
+    if shutil.which("git"):
+        for args in (("init", "-q"), ("remote", "add", "origin", "git@github.com:someone/kr-game.git")):
+            subprocess.run(["git", "-C", str(game), *args], capture_output=True)
     # The folder projects live in, with one folder of code that is not a project yet.
     shop = paths["workspaces"] / "sample-shop"
     (shop / "src").mkdir(parents=True)
@@ -310,7 +320,8 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
                 # Leaving a conversation of two messages or more offers to save it; the Keeper recipe saves it.
                 "conversations": {"save": "ask", "min_turns": 2},
                 "gardener": {"every_hours": 0},  # only when a test starts it
-                "projects": {"root": str(paths["workspaces"])}}
+                "projects": {"root": str(paths["workspaces"]), "roots": [str(paths["code"])]},
+                "github": {"command": str(HERE / "fake_gh.py")}}
     (paths["config"] / "config.yaml").write_text(json.dumps(settings, indent=2), encoding="utf-8")  # JSON is YAML
 
     recipes = paths["config"] / "recipes"
@@ -322,6 +333,30 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     keeper = {"name": "Keeper", "description": "Keeps every conversation in the brain.", "save": "always"}
     (recipes / "keeper.yaml").write_text(json.dumps(keeper, indent=2), encoding="utf-8")
     return paths
+
+
+def connect_machine(port: int, token: str | None, only: Path, name: str = "Test laptop") -> None:
+    """A computer of the user's, connected to the app: the real connector, running in this process once
+    the app is up. It shares one folder, the code "elsewhere on the machine"."""
+    import urllib.request
+
+    from aibrain.connector import Connector, post
+    from aibrain.harness.files import LocalFiles
+
+    def run():
+        url, headers = f"http://127.0.0.1:{port}", {"Authorization": f"Bearer {token}"} if token else {}
+        for _ in range(200):
+            try:
+                urllib.request.urlopen(f"{url}/api/health", timeout=1).read()
+                break
+            except OSError:
+                time.sleep(0.1)
+        ask = urllib.request.Request(f"{url}/api/connectors/code", data=b"", headers=headers, method="POST")
+        code = json.loads(urllib.request.urlopen(ask, timeout=5).read())["code"]
+        paired = post(url, "/api/connector/pair", {"code": code, "name": name, "system": "Linux", "version": 1})
+        Connector(url, paired["token"], LocalFiles([only]), log=lambda message: None).run()
+
+    threading.Thread(target=run, daemon=True, name="test-connector").start()
 
 
 def main() -> int:
@@ -343,10 +378,12 @@ def main() -> int:
         "BRAIN_WEB_DIR": str(WEB / "out"),
         "E2E_CLI_STATE": str(paths["cli"]),  # where the fake CLIs keep "signed in"
         "BRAIN_SEARXNG_URL": f"http://127.0.0.1:{search.server_port}",
+        "GIT_CONFIG_GLOBAL": str(paths["cli"] / "gitconfig"),  # a GitHub sign-in sets git up: not the real one
     })
     os.environ.pop("BRAIN_HARNESS_TOKEN", None)
     from aibrain.cli import main as brain
 
+    connect_machine(args.port, TOKEN, paths["code"])
     return brain(["harness", "--vault", str(paths["vault"]), "--config", str(paths["config"] / "config.yaml"),
                   "--host", "127.0.0.1", "--port", str(args.port)])
 

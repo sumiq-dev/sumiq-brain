@@ -46,6 +46,31 @@ elif args[:1] == ["logout"]:
 """
 
 
+FAKE_GH = """#!{py}
+import json, os, sys, time
+marker = {marker!r}
+args = sys.argv[1:]
+signed_in = os.path.exists(marker)
+if args[:2] == ["auth", "token"]:
+    print("gho_not-a-real-token" if signed_in else "no oauth token found for github.com")
+    sys.exit(0 if signed_in else 1)
+elif args[:2] == ["auth", "status"]:
+    print("github.com\\n  \\u2713 Logged in to github.com account octo-dev (/home/brain/.config/gh/hosts.yml)")
+elif args[:2] == ["auth", "login"]:
+    assert args[2:] == ["--hostname", "github.com", "--git-protocol", "https", "--web", "--insecure-storage"], args
+    print("! First copy your one-time code: WXYZ-1234")
+    print("Open this URL to continue in your web browser: https://github.com/login/device", flush=True)
+    time.sleep(1.0)
+    open(marker, "w").close(); print("\\u2713 Authentication complete."); sys.exit(0)
+elif args[:2] == ["auth", "setup-git"]:
+    open(marker + ".git-set-up", "w").close()
+elif args[:2] == ["api", "user"]:
+    print(json.dumps({{"login": "octo-dev", "id": 4242, "name": "Octo Dev"}}))
+elif args[:2] == ["auth", "logout"]:
+    os.path.exists(marker) and os.remove(marker)
+"""
+
+
 def fake(tmp_path, name, template):
     path = tmp_path / name
     path.write_text(template.format(py=sys.executable, marker=str(tmp_path / f"{name}.signed-in")))
@@ -185,3 +210,47 @@ child.wait()
     time.sleep(0.5)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)  # the helper is gone too
+
+
+def git_config(path, key):
+    import subprocess
+    return subprocess.run(["git", "config", "--file", str(path), "--get-all", key], capture_output=True,
+                          text=True).stdout.split()
+
+
+def test_github_sign_in_sets_git_up(tmp_path, monkeypatch):
+    config = tmp_path / "gitconfig"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))  # the sign-in writes git's own settings: not the real ones
+    accounts = Accounts({"github": fake(tmp_path, "github", FAKE_GH)})
+    assert accounts.status("github") == {"kind": "github", "label": "GitHub", "installed": True, "signed_in": False,
+                                          "detail": None}
+    assert accounts.git_identity() == {"name": None, "email": None, "github": False}
+
+    login = accounts.start_login("github")
+    wait_for(login, {"waiting"})
+    assert (login.url, login.user_code, login.needs_code) == ("https://github.com/login/device", "WXYZ-1234", False)
+    wait_for(login, {"done"})
+    status = accounts.status("github")
+    assert status["signed_in"] and status["detail"] == "octo-dev"
+    assert (tmp_path / "github.signed-in.git-set-up").exists()  # `gh auth setup-git` ran
+    # Repositories cloned over SSH are pulled and pushed with the sign-in too.
+    assert git_config(config, "url.https://github.com/.insteadOf") == ["git@github.com:", "ssh://git@github.com/"]
+    assert accounts.git_identity() == {"name": "Octo Dev", "email": "4242+octo-dev@users.noreply.github.com",
+                                       "github": True}
+
+    assert not accounts.logout("github")["signed_in"]
+    assert git_config(config, "url.https://github.com/.insteadOf") == []
+    assert accounts.git_identity()["name"] == "Octo Dev"  # the name for commits stays
+
+
+def test_github_sign_in_keeps_a_name_that_is_set(tmp_path, monkeypatch):
+    import subprocess
+    config = tmp_path / "gitconfig"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    for key, value in (("user.name", "Me Myself"), ("user.email", "me@example.com"),
+                       ("url.https://github.com/.insteadOf", "git@github.com:")):
+        subprocess.run(["git", "config", "--file", str(config), "--add", key, value], check=True)
+    accounts = Accounts({"github": fake(tmp_path, "github", FAKE_GH)})
+    wait_for(accounts.start_login("github"), {"done"})
+    assert accounts.git_identity() == {"name": "Me Myself", "email": "me@example.com", "github": True}
+    assert git_config(config, "url.https://github.com/.insteadOf") == ["git@github.com:", "ssh://git@github.com/"]

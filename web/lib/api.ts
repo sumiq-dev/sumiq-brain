@@ -20,7 +20,11 @@ export type Project = {
   id: string;
   name: string;
   folder: string;
+  machine: string | null; // the connected computer its folder is on (null: where the app runs)
+  machine_name: string | null;
+  offline: boolean; // that computer is not connected right now
   missing: boolean; // the folder is gone
+  remote: string | null; // where it is pushed to (git's "origin")
   recipe: string; // the agent setup for conversations in it
   brain_folder: string;
   git: boolean;
@@ -33,8 +37,31 @@ export type Project = {
   mapping: boolean;
 };
 
-/** `folders`: folders in `root` that are not projects yet. */
-export type ProjectsState = { root: string; folders: string[]; projects: Project[] };
+/** Who commits are made as, and whether pulling and pushing to GitHub is signed in. */
+export type GitIdentity = { name: string | null; email: string | null; github: boolean };
+
+/** `root`: where new and cloned projects are made. `roots`: every folder of the machine the app can reach. */
+export type ProjectsState = {
+  root: string;
+  roots: string[];
+  folders: string[];
+  projects: Project[];
+  git: GitIdentity;
+  machines: Machine[];
+};
+
+/** A computer of the user's that runs the connector (`brain connect`): its folders can become projects. */
+export type Machine = { id: string; name: string; system: string; paired: string | null; online: boolean };
+
+/** A folder while picking one for a project: whether it is a repository, and the project it already is. */
+export type FolderEntry = { name: string; path: string; git: boolean; project: string | null };
+/** The folders in `path` (null: the folders the app can reach). `can_add`: `path` itself can become a project. */
+export type Browse = {
+  path: string | null;
+  parent: string | null;
+  can_add?: boolean;
+  folders: FolderEntry[];
+} & Partial<FolderEntry>;
 
 export type Access = "read" | "ask" | "auto";
 
@@ -263,8 +290,18 @@ export const api = {
   setOptions: (id: string, options: Partial<ThreadOptions>) =>
     request<{ options: ThreadOptions }>(`/api/threads/${id}`, { method: "PATCH", body: JSON.stringify({ options }) }),
   projects: () => request<ProjectsState>("/api/projects"),
-  addProject: (project: { name: string; folder?: string; git_url?: string }) =>
+  addProject: (project: { name: string; folder?: string; git_url?: string; machine?: string }) =>
     request<Project>("/api/projects", { method: "POST", body: JSON.stringify(project) }),
+  /** The folders in a folder: of the app's own places, or of a connected computer. */
+  browseFolders: (path?: string | null, machine?: string | null) => {
+    const query = new URLSearchParams();
+    if (path) query.set("path", path);
+    if (machine) query.set("machine", machine);
+    return request<Browse>(`/api/projects/browse${query.size ? `?${query}` : ""}`);
+  },
+  /** A one-time code for connecting a computer with `brain connect`. */
+  connectorCode: () => request<{ code: string; minutes: number }>("/api/connectors/code", { method: "POST" }),
+  removeConnector: (id: string) => request<{ removed: boolean }>(`/api/connectors/${id}`, { method: "DELETE" }),
   removeProject: (id: string) => request<{ removed: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   /** Have an agent write (or bring up to date) the project's code map; the work is a conversation. */
   mapProject: (id: string) => request<{ thread: string; run: string }>(`/api/projects/${id}/map`, { method: "POST" }),

@@ -166,6 +166,57 @@ def test_a_folder_inside_another_repository_is_not_taken_for_one(projects, vault
     assert projects.get("plain").mapped["commit"] is None and survey(project.folder).startswith("1 files")
 
 
+def test_code_elsewhere_on_the_machine(vault, tmp_path):
+    """Folders the app was given besides its own projects folder: any folder inside can be a project."""
+    code = tmp_path / "code"
+    write(code / "kr_game", {"README.md": "# Game", "src/main.py": "x"})
+    write(code / "group" / "site", {"index.html": "x"})
+    write(code / "node_modules" / "dep", {"x.js": "x"})
+    (code / ".cache").mkdir()
+    git(code / "kr_game", "init", "-q")
+    git(code / "kr_game", "remote", "add", "origin", "git@github.com:someone/kr_game.git")
+    root = tmp_path / "workspaces"
+    root.mkdir()
+    projects = Projects(vault, root, tmp_path / "projects.yaml", [code, tmp_path / "not-there", root])
+    assert projects.roots == [root, code]
+
+    top = projects.browse()
+    assert [(f["name"], f["path"]) for f in top["folders"]] == [(str(root), str(root)), (str(code), str(code))]
+    here = projects.browse(str(code))
+    assert (here["path"], here["parent"], here["can_add"]) == (str(code), None, False)  # a root is not a project
+    assert [(f["name"], f["git"]) for f in here["folders"]] == [("group", False), ("kr_game", True)]
+    deeper = projects.browse(str(code / "group"))
+    assert (deeper["parent"], deeper["can_add"], [f["name"] for f in deeper["folders"]]) == (str(code), True, ["site"])
+    for outside in ("/", str(tmp_path), str(code / ".." / "..")):
+        with pytest.raises(ProjectError, match="is not a folder that can be reached"):
+            projects.browse(outside)
+    with pytest.raises(ProjectError, match="is not a folder"):
+        projects.browse(str(code / "nope"))
+
+    game = projects.add("KR Game", folder=str(code / "kr_game"))
+    site = projects.add("Site", folder=str(code / "group" / "site"))
+    assert (game.id, game.folder, site.folder) == ("kr-game", code / "kr_game", code / "group" / "site")
+    assert projects.recipe(game).workspaces == [code / "kr_game"]
+    assert projects.browse(str(code))["folders"][1]["project"] == "KR Game"
+    assert projects.browse(str(code / "kr_game"))["project"] == "KR Game"
+    status = projects.status(game)
+    assert status["remote"] == "git@github.com:someone/kr_game.git" and status["git"]
+    for folder, message in ((str(code), "is not a folder in"), (str(tmp_path / "elsewhere"), "is not a folder in"),
+                            ("/etc", "is not a folder in"), (str(code / "kr_game"), "is a project already")):
+        with pytest.raises(ProjectError, match=message):
+            projects.add("Other", folder=folder)
+
+    # The list survives a restart, and a folder that is no longer given is no longer a project.
+    assert [p.id for p in Projects(vault, root, tmp_path / "projects.yaml", [code]).list()] == ["kr-game", "site"]
+    assert Projects(vault, root, tmp_path / "projects.yaml").list() == []
+
+    told = projects.context(game, {"name": "Me", "email": "me@example.com", "github": True})
+    assert "with the remote git@github.com:someone/kr_game.git" in told and "GitHub is signed in" in told
+    assert "never add yourself as author or co-author" in told
+    assert "GitHub is not signed in" in projects.context(game, {"github": False})
+    assert "git repository" not in projects.context(site, {"github": True})
+
+
 def mapper(project):
     """A scripted model that maps: looks at the folder, tries to change a file, writes the map."""
     return anthropic_sse([
@@ -238,7 +289,10 @@ def test_projects_api(vault, tmp_path):
     client = TestClient(create_app(rt, token="t"))
     h = {"Authorization": "Bearer t"}
     assert client.get("/api/projects").status_code == 401
-    assert client.get("/api/projects", headers=h).json() == {"root": str(rt.projects.root), "folders": [], "projects": []}
+    listed = client.get("/api/projects", headers=h).json()
+    assert (listed["root"], listed["roots"], listed["folders"], listed["projects"]) == (
+        str(rt.projects.root), [str(rt.projects.root)], [], [])
+    assert set(listed["git"]) == {"name", "email", "github"}
     made = client.post("/api/projects", json={"name": "Atlas"}, headers=h).json()
     assert made["id"] == "atlas" and made["map"] is None and made["git"]
     assert client.post("/api/projects", json={"name": "Atlas"}, headers=h).status_code == 400
@@ -247,5 +301,11 @@ def test_projects_api(vault, tmp_path):
     assert recipes["project-atlas"]["project"] == "atlas" and recipes["standard"]["project"] is None
     assert recipes["project-atlas"]["defaults"]["files"] and recipes["project-atlas"]["defaults"]["access"] == "ask"
     assert client.post("/api/projects/nope/map", headers=h).status_code == 404
+    roots = client.get("/api/projects/browse", headers=h).json()
+    assert roots["path"] is None and [f["path"] for f in roots["folders"]] == [str(rt.projects.root)]
+    inside = client.get("/api/projects/browse", params={"path": str(rt.projects.root)}, headers=h).json()
+    assert [(f["name"], f["git"], f["project"]) for f in inside["folders"]] == [("atlas", True, "Atlas")]
+    assert client.get("/api/projects/browse", params={"path": "/etc"}, headers=h).status_code == 400
+    assert client.get("/api/projects/browse").status_code == 401
     assert client.delete("/api/projects/atlas", headers=h).json() == {"removed": True}
     assert client.delete("/api/projects/atlas", headers=h).status_code == 404

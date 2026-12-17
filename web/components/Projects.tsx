@@ -1,10 +1,11 @@
 "use client";
 
 // The Projects window: the folders of code agents work on. Add one (an empty repository, a folder that is
-// there already, or a clone), have an agent write its code map into the brain, start a conversation in it.
+// on this machine already, or a clone), have an agent write its code map into the brain, start a conversation
+// in it.
 
-import { useCallback, useEffect, useState } from "react";
-import { api, Project, ProjectsState, Unauthorized } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, Browse, Project, ProjectsState, Unauthorized } from "@/lib/api";
 import { NoteChip, NoteLinks } from "./Notes";
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -12,6 +13,7 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
 /** One line on the state of a project's code map. */
 export function mapState(p: Project): string {
   if (p.mapping) return "Being mapped…";
+  if (p.offline) return `${p.machine_name} is not connected: start the connector on it to work in this project.`;
   if (p.missing) return "Its folder is gone.";
   if (!p.map) return "No code map yet: the agent has to look around every time.";
   const since =
@@ -45,8 +47,10 @@ export function ProjectsDialog({
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const [source, setSource] = useState<Source>("new");
-  const [folder, setFolder] = useState("");
   const [url, setUrl] = useState("");
+  const [browse, setBrowse] = useState<Browse | null>(null); // the folder being looked at, to pick one
+  const [where, setWhere] = useState(""); // whose folders are looked at: "" the app's own, else a computer's id
+  const [pairing, setPairing] = useState<{ code: string; minutes: number } | null>(null);
 
   const fail = useCallback(
     (e: unknown) => (e instanceof Unauthorized ? onFail(e) : setError(e instanceof Error ? e.message : String(e))),
@@ -73,8 +77,62 @@ export function ProjectsDialog({
     return () => document.removeEventListener("keydown", key, true);
   }, [onClose]);
 
-  const folders = state?.folders ?? [];
-  const picked = folder || folders[0] || "";
+  const look = useCallback(
+    (path?: string | null) =>
+      api
+        .browseFolders(path, where || null)
+        .then((b) => {
+          setError(null);
+          setBrowse(b);
+        })
+        .catch((e) => {
+          setBrowse(null);
+          fail(e);
+        }),
+    [fail, where],
+  );
+  useEffect(() => {
+    if (source === "folder") look(null);
+  }, [source, look]);
+
+  // While a code is shown, a computer may connect with it at any moment: look for it.
+  const known = state?.machines.length ?? 0;
+  const before = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pairing) return;
+    if (before.current === null) before.current = known;
+    else if (known > before.current) {
+      before.current = null;
+      setPairing(null); // it connected
+      return;
+    }
+    const timer = setInterval(refresh, 2000);
+    return () => clearInterval(timer);
+  }, [pairing, known, refresh]);
+  const connect = async () => {
+    setError(null);
+    try {
+      before.current = null;
+      setPairing(await api.connectorCode());
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const forget = async (id: string, label: string) => {
+    if (!confirm(`Remove "${label}"? The app can no longer reach its folders; projects on it stay in the list.`))
+      return;
+    try {
+      await api.removeConnector(id);
+      if (where === id) setWhere("");
+      await refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const command = pairing ? `brain connect ${window.location.origin} --code ${pairing.code} --background` : "";
+
+  // The folder that is open in the browser is the one that gets added.
+  const picked = source === "folder" && browse?.can_add && !browse.project ? (browse.path ?? "") : "";
   const ready =
     !busy && (source === "folder" ? !!picked : !!name.trim()) && (source !== "clone" || url.trim().length > 0);
 
@@ -83,13 +141,14 @@ export function ProjectsDialog({
     setError(null);
     try {
       await api.addProject({
-        name: name.trim() || picked,
+        name: name.trim() || (browse?.name ?? ""),
         folder: source === "folder" ? picked : undefined,
+        machine: source === "folder" && where ? where : undefined,
         git_url: source === "clone" ? url.trim() : undefined,
       });
       setName("");
       setUrl("");
-      setFolder("");
+      if (source === "folder") look(browse?.parent);
       await refresh();
       onChanged();
     } catch (e) {
@@ -140,6 +199,14 @@ export function ProjectsDialog({
             {error}
           </p>
         )}
+        {state && (
+          <p className="muted project-git">
+            {state.git.name ? `Commits are made as ${state.git.name}. ` : "Git has no name for commits yet. "}
+            {state.git.github
+              ? "GitHub is signed in: agents can pull and push."
+              : "GitHub is not signed in: sign in under Accounts so agents can pull and push."}
+          </p>
+        )}
         {state && state.projects.length === 0 && <p className="muted">No projects yet.</p>}
 
         {/* Clicking a note closes this window and opens the note beside the chat. */}
@@ -155,10 +222,14 @@ export function ProjectsDialog({
                 <div className="project-head">
                   <strong>{p.name}</strong>
                   <span className="muted">
+                    {p.machine_name && `${p.machine_name}: `}
                     {p.folder}
                     {p.branch && ` · ${p.branch}`}
                     {!!p.changed_files && ` · ${p.changed_files} uncommitted`}
                   </span>
+                  {p.git && (
+                    <span className="muted project-remote">{p.remote ? `Pushes to ${p.remote}` : "No remote"}</span>
+                  )}
                 </div>
                 <p className="project-map">
                   {mapState(p)} {p.map && <NoteChip target={p.map}>Code map</NoteChip>}
@@ -166,7 +237,7 @@ export function ProjectsDialog({
                 <div className="project-actions">
                   <button
                     className="btn small primary"
-                    disabled={p.missing}
+                    disabled={p.missing || p.offline}
                     onClick={() => {
                       onChat(p.recipe);
                       onClose();
@@ -185,7 +256,7 @@ export function ProjectsDialog({
                       Watch
                     </button>
                   ) : (
-                    <button className="btn small" disabled={p.missing || p.mapping} onClick={() => map(p)}>
+                    <button className="btn small" disabled={p.missing || p.offline || p.mapping} onClick={() => map(p)}>
                       {p.map ? "Refresh map" : "Map"}
                     </button>
                   )}
@@ -197,6 +268,64 @@ export function ProjectsDialog({
             ))}
           </ul>
         </NoteLinks>
+
+        <section className="machines" aria-label="Computers">
+          <div className="machines-head">
+            <h3>Computers</h3>
+            <button type="button" className="btn small" onClick={connect}>
+              Connect a computer
+            </button>
+          </div>
+          <p className="muted">
+            A small program on your computer, the connector, lets agents work in its folders, with whatever is plugged
+            into it. Nothing is copied or mounted, and git there uses that computer&apos;s own sign-in.
+          </p>
+          {state && state.machines.length === 0 && !pairing && <p className="muted">No computer is connected yet.</p>}
+          <ul className="machine-list">
+            {state?.machines.map((m) => (
+              <li key={m.id} aria-label={m.name}>
+                <span className={`dot${m.online ? " on" : ""}`} aria-hidden />
+                <span className="machine-name">
+                  {m.name}
+                  <small>
+                    {m.system && `${m.system} · `}
+                    {m.online ? "connected" : "not connected"}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="btn-text"
+                  onClick={() => forget(m.id, m.name)}
+                  aria-label={`Remove ${m.name}`}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+          {pairing && (
+            <ol className="steps machine-steps">
+              <li>
+                On that computer, install the connector once (it needs Python):{" "}
+                <code>pipx install git+https://github.com/sumiq-dev/sumiq-brain</code>
+              </li>
+              <li>
+                Then run this there:
+                <div className="code-row">
+                  <code className="machine-command">{command}</code>
+                  <button type="button" className="btn small" onClick={() => navigator.clipboard?.writeText(command)}>
+                    Copy
+                  </button>
+                </div>
+              </li>
+              <li className="muted">
+                The code works once, for {pairing.minutes} minutes. The computer then stays connected without a
+                terminal, also after a restart; <code>brain connect --stop</code> ends that. This window notices by
+                itself when it connects.
+              </li>
+            </ol>
+          )}
+        </section>
 
         <form
           className="project-add"
@@ -211,7 +340,7 @@ export function ProjectsDialog({
             {(
               [
                 ["new", "New, empty"],
-                ["folder", "A folder that is there"],
+                ["folder", "An existing folder"],
                 ["clone", "Clone a repository"],
               ] as [Source, string][]
             ).map(([value, label]) => (
@@ -221,23 +350,60 @@ export function ProjectsDialog({
               </label>
             ))}
           </div>
-          {source === "folder" &&
-            (folders.length ? (
+          {source === "folder" && (
+            <div className="folder-browser" role="group" aria-label="Pick a folder">
               <label className="field">
-                <span className="field-label">Folder in {state?.root}</span>
-                <select value={picked} onChange={(e) => setFolder(e.target.value)}>
-                  {folders.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
+                <span className="field-label">Where</span>
+                <select value={where} onChange={(e) => setWhere(e.target.value)}>
+                  <option value="">The app&apos;s own folders</option>
+                  {state?.machines.map((m) => (
+                    <option key={m.id} value={m.id} disabled={!m.online}>
+                      {m.name}
+                      {m.online ? "" : " (not connected)"}
                     </option>
                   ))}
                 </select>
               </label>
-            ) : (
-              <p className="muted">
-                There is no folder in {state?.root} that isn&apos;t a project yet. Put the code there first.
+              <div className="folder-path">
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={!browse?.path}
+                  onClick={() => look(browse?.parent)}
+                  aria-label="Up one folder"
+                >
+                  ↑ Up
+                </button>
+                <span>{browse?.path ?? (where ? "This computer's places" : "Folders the app can reach")}</span>
+              </div>
+              <ul className="folder-list">
+                {browse?.folders.map((f) => (
+                  <li key={f.path}>
+                    <button type="button" onClick={() => look(f.path)} title={f.path}>
+                      <span className="folder-name">{f.name}</span>
+                      {f.project ? <small>project: {f.project}</small> : f.git && <small>git repository</small>}
+                    </button>
+                  </li>
+                ))}
+                {browse && browse.folders.length === 0 && <li className="muted">No folders in here.</li>}
+              </ul>
+              <p className="muted folder-picked">
+                {!browse?.path
+                  ? "Open the folder that holds the code."
+                  : browse.project
+                    ? `This folder is the project “${browse.project}” already.`
+                    : browse.can_add
+                      ? `“Add project” adds ${browse.path}${browse.git ? " (a git repository)" : ""}.`
+                      : "Open a folder inside this one."}
               </p>
-            ))}
+              {!where && (
+                <p className="muted">
+                  These are folders where the app itself runs. For code on your own computer, connect it below and pick
+                  it under “Where”.
+                </p>
+              )}
+            </div>
+          )}
           {source === "clone" && (
             <label className="field">
               <span className="field-label">Repository address (https)</span>

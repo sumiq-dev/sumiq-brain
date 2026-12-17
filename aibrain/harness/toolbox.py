@@ -3,14 +3,11 @@ its recipe allows. Risky calls wait for the user's approval. Every call is repor
 
 from __future__ import annotations
 
-import difflib
 import html
 import ipaddress
 import json
-import os
 import re
 import socket
-import subprocess
 import tempfile
 import threading
 import urllib.error
@@ -24,15 +21,11 @@ from typing import Callable
 from .. import tools as brain_tools
 from ..extractors import extract_text, html_to_text
 from ..vault import Vault, VaultError
+from .files import FilesError, LocalFiles
 from .recipes import Recipe
 
 MAX_RESULT_CHARS = 30_000
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache",
-             "dist", "build", ".next", ".cache"}
-SECRET_DIRS = {".ssh", ".gnupg", ".aws", ".docker"}
-SECRET_FILE_RE = re.compile(r"^(\.env(\..*)?|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*|\.netrc|\.git-credentials)$")
 SHELL_META_RE = re.compile(r"[;&|`$<>\n\\(){}]")
-SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.I)
 
 Emit = Callable[[dict], None]
 
@@ -121,8 +114,10 @@ class Toolbox:
     def __init__(self, vault: Vault, recipe: Recipe, actor: str, emit: Emit, broker: ApprovalBroker,
                  run_id: str = "", cancel: threading.Event | None = None, searxng_url: str | None = None,
                  import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False,
-                 attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None):
+                 attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None,
+                 files=None):
         self.vault = vault
+        self.files = files or LocalFiles()  # where the recipe's folders are: here, or on a connected machine
         self.recipe = recipe
         self.emit = emit
         self.broker = broker
@@ -131,7 +126,9 @@ class Toolbox:
         self.searxng_url = searxng_url
         self.read_only = read_only        # no tool that changes anything (brain, files, shell)
         self.auto_approve = auto_approve  # "full auto": nothing waits for the user
-        self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + recipe.workspaces)
+        # Files of a project on this machine can be added to the brain as sources; a connected machine's can't.
+        local = recipe.workspaces if recipe.machine is None else []
+        self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + local)
         self.tools: dict[str, Tool] = {}
         for t in brain_tools.TOOLS.values():
             if not (read_only and t.writes):
@@ -186,122 +183,43 @@ class Toolbox:
 
     # ------------------------------------------------------------------- files
 
-    def _path(self, raw: str) -> Path:
-        roots = self.recipe.workspaces
-        p = Path(str(raw or ".")).expanduser()
-        if not p.is_absolute():
-            p = roots[0] / p
-        p = p.resolve()
-        if not any(p == r or p.is_relative_to(r) for r in roots):
-            raise ToolError(f"'{raw}' is outside the workspace folders: {', '.join(map(str, roots))}")
-        if any(part in SECRET_DIRS for part in p.parts) or SECRET_FILE_RE.match(p.name):
-            raise ToolError(f"'{raw}' looks like a secret (keys, tokens, .env); agents may not access it")
-        return p
+    def _files(self, op: str, **args):
+        """One file or command operation in the recipe's folders, wherever they are (see files.py)."""
+        try:
+            return self.files.call(op, {"roots": [str(w) for w in self.recipe.workspaces], **args})
+        except FilesError as e:
+            raise ToolError(str(e))
 
     def _add_file_tools(self) -> None:
         roots = ", ".join(map(str, self.recipe.workspaces))
         path_prop = {"type": "string", "description": f"Path, absolute or relative to {self.recipe.workspaces[0]}"}
 
         def fs_list(args):
-            base, depth = self._path(args.get("path", ".")), min(int(args.get("depth") or 2), 4)
-            if not base.is_dir():
-                raise ToolError(f"{base} is not a folder")
-            out = []
-
-            def walk(d: Path, level: int):
-                for child in sorted(d.iterdir(), key=lambda c: (c.is_file(), c.name.lower())):
-                    if len(out) >= 400 or child.name in SKIP_DIRS:
-                        continue
-                    rel = child.relative_to(base)
-                    out.append(f"{rel}/" if child.is_dir() else f"{rel}  ({child.stat().st_size} B)")
-                    if child.is_dir() and level < depth:
-                        walk(child, level + 1)
-            walk(base, 1)
-            return f"[{base}]\n" + ("\n".join(out) or "(empty)") + ("\n… (truncated)" if len(out) >= 400 else "")
+            return self._files("list", path=args.get("path", "."), depth=int(args.get("depth") or 2))
 
         def fs_read(args):
-            p = self._path(args["path"])
-            if not p.is_file():
-                raise ToolError(f"{p} is not a file")
-            data = p.read_bytes()[:4_000_000]
-            if b"\x00" in data[:8000]:
-                text = extract_text(p)  # documents (pdf, docx, ...) still read as text
-                if text is None:
-                    raise ToolError(f"{p} is a binary file")
-                return f"[{p}]\n{text}"
-            lines = data.decode("utf-8", errors="replace").splitlines()
-            start = max(1, int(args.get("start_line") or 1))
-            count = min(int(args.get("max_lines") or 500), 2000)
-            chunk = lines[start - 1:start - 1 + count]
-            body = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(chunk, start))
-            more = f"\n… {len(lines) - (start - 1 + len(chunk))} more lines; continue with start_line={start + len(chunk)}" \
-                if start - 1 + len(chunk) < len(lines) else ""
-            return f"[{p} lines {start}-{start + len(chunk) - 1} of {len(lines)}]\n{body}{more}"
+            return self._files("read", path=args["path"], start_line=int(args.get("start_line") or 1),
+                               max_lines=int(args.get("max_lines") or 500))
 
         def fs_search(args):
-            base = self._path(args.get("path", "."))
-            try:
-                rx = re.compile(args["pattern"])
-            except re.error as e:
-                raise ToolError(f"invalid regular expression: {e}")
-            glob = args.get("glob") or "*"
-            hits = []
-            files = [base] if base.is_file() else (f for f in base.rglob(glob) if f.is_file())
-            for f in files:
-                if any(part in SKIP_DIRS for part in f.relative_to(base if base.is_dir() else base.parent).parts):
-                    continue
-                try:
-                    if f.stat().st_size > 2_000_000 or SECRET_FILE_RE.match(f.name):
-                        continue
-                    for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-                        if rx.search(line):
-                            hits.append(f"{f}:{n}: {line.strip()[:200]}")
-                            if len(hits) >= 200:
-                                return "\n".join(hits) + "\n… (more matches; narrow the search)"
-                except (UnicodeDecodeError, OSError):
-                    continue
-            return "\n".join(hits) or "no matches"
+            return self._files("search", pattern=args["pattern"], path=args.get("path", "."),
+                               glob=args.get("glob") or "*")
 
         def write_reason(args):
             if not self.recipe.approve_writes:
                 return None
-            p = self._path(args["path"])
-            new = args.get("content", "")
-            if p.exists():
-                old = p.read_text(encoding="utf-8", errors="replace")
-                diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), str(p), str(p), n=2))
-                return f"Replace {p}:\n{_clip(diff, 3000)}"
-            return f"Create {p} ({len(new)} characters):\n{_clip(new, 1500)}"
+            return self._files("write_preview", path=args["path"], content=args.get("content", ""))
 
         def fs_write(args):
-            p = self._path(args["path"])
-            existed = p.exists()
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(args.get("content", ""), encoding="utf-8")
-            return f"{'replaced' if existed else 'created'} {p}"
+            return self._files("write", path=args["path"], content=args.get("content", ""))
 
         def edit_reason(args):
             if not self.recipe.approve_writes:
                 return None
-            p = self._path(args["path"])
-            if not p.is_file():
-                return None  # the call will fail anyway
-            old = p.read_text(encoding="utf-8", errors="replace")
-            new = old.replace(args["find"], args.get("replace", ""), 1)
-            diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), str(p), str(p), n=2))
-            return f"Edit {p}:\n{_clip(diff, 3000)}"
+            return self._files("edit_preview", path=args["path"], find=args["find"], replace=args.get("replace", ""))
 
         def fs_edit(args):
-            p = self._path(args["path"])
-            if not p.is_file():
-                raise ToolError(f"{p} is not a file")
-            text = p.read_text(encoding="utf-8")
-            count = text.count(args["find"])
-            if count != 1:
-                raise ToolError("text to find was not found" if count == 0 else
-                                f"text to find occurs {count} times; include more context so it is unique")
-            p.write_text(text.replace(args["find"], args.get("replace", ""), 1), encoding="utf-8")
-            return f"edited {p}"
+            return self._files("edit", path=args["path"], find=args["find"], replace=args.get("replace", ""))
 
         self.tools.update({
             "fs_list": Tool("fs_list", f"List files and folders (workspaces: {roots}).",
@@ -335,22 +253,11 @@ class Toolbox:
         def reason(args):
             if self._allowed_command(args.get("command", "")):
                 return None
-            return f"Run in {self._path(args.get('cwd', '.'))}:\n$ {args.get('command', '')}"
+            return self._files("run_preview", command=args.get("command", ""), cwd=args.get("cwd", "."))
 
         def run_command(args):
-            cwd = self._path(args.get("cwd", "."))
-            if not cwd.is_dir():
-                raise ToolError(f"{cwd} is not a folder")
-            timeout = min(int(args.get("timeout") or 120), 900)
-            env = {k: v for k, v in os.environ.items() if not SECRET_ENV_RE.search(k)}
-            try:
-                proc = subprocess.run(["bash", "-c", args["command"]], cwd=cwd, env=env, capture_output=True,
-                                      text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-            except subprocess.TimeoutExpired as e:
-                out = (e.stdout or "") + (e.stderr or "") if isinstance(e.stdout, str) else ""
-                return f"timed out after {timeout}s\n{_clip(out, 10_000)}"
-            out = proc.stdout + (("\n[stderr]\n" + proc.stderr) if proc.stderr.strip() else "")
-            return f"exit code {proc.returncode}\n{_clip(out.strip(), 20_000)}"
+            return self._files("run", command=args["command"], cwd=args.get("cwd", "."),
+                               timeout=int(args.get("timeout") or 120))
 
         self.tools["run_command"] = Tool(
             "run_command",
