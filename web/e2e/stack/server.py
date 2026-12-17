@@ -24,7 +24,8 @@ The stand-in search service answers every query with three made-up results that 
 
 The scripted model is also the librarian that files a saved conversation: it writes one note that cites
 the conversation and finishes the conversation's summary. A conversation with "!unfiled" in it is left
-unfiled, as when the librarian gives up.
+unfiled, as when the librarian gives up. With "!append <note-name>" in the conversation it also adds a line
+to that note.
 """
 
 from __future__ import annotations
@@ -103,6 +104,9 @@ def librarian_reply(body: dict) -> dict:
                 ("edit_note", {"name": name, "summary": "A test conversation.", "status": "current",
                                "find": "Summary pending.", "replace": f"Filed into [[filed-{name}]]."}),
             ]
+            existing = re.search(r"!append ([a-z0-9-]+)", task)
+            if existing:  # also adds a line to a note that is there already
+                calls.insert(0, ("edit_note", {"name": existing.group(1), "append": f"Noted in [[{name}]]."}))
         message = {"role": "assistant", "content": None, "tool_calls": [
             {"id": f"call_{n}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
             for n, (tool, args) in enumerate(calls)]}
@@ -256,7 +260,9 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
         "chatgpt-subscription": {"kind": "codex", "command": str(HERE / "fake_codex.py")},
         "anthropic": {"kind": "anthropic", "api_key_env": "E2E_NO_SUCH_KEY"},  # stays unavailable
     }
-    settings = {"providers": providers, "agents": {"default": {"provider": "scripted", "model": "scripted-1"}}}
+    settings = {"providers": providers, "agents": {"default": {"provider": "scripted", "model": "scripted-1"}},
+                # Leaving a conversation of two messages or more offers to save it; the Keeper recipe saves it.
+                "conversations": {"save": "ask", "min_turns": 2}}
     (paths["config"] / "config.yaml").write_text(json.dumps(settings, indent=2), encoding="utf-8")  # JSON is YAML
 
     recipes = paths["config"] / "recipes"
@@ -265,6 +271,8 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
              "tools": {"files": True, "shell": True, "web": False}, "workspaces": [str(paths["workspace"])],
              "shell_allow": ["echo allowed"], "approve_writes": True}
     (recipes / "coder.yaml").write_text(json.dumps(coder, indent=2), encoding="utf-8")
+    keeper = {"name": "Keeper", "description": "Keeps every conversation in the brain.", "save": "always"}
+    (recipes / "keeper.yaml").write_text(json.dumps(keeper, indent=2), encoding="utf-8")
     return paths
 
 

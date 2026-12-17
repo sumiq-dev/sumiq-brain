@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
+import time
 import traceback
 import uuid
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from ..engines import EngineError
 from ..librarian import Librarian, _claim_active
 from ..settings import Settings, SettingsError
 from ..vault import Vault, VaultError
-from . import options, saving
+from . import options, review, saving
 from .accounts import Accounts
 from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
 from .chat import CHAT_ENGINES, TurnResult
@@ -142,6 +143,8 @@ class Runtime:
         self.runs: dict[str, Run] = {}
         self._active: dict[str, str] = {}  # thread id -> running run id
         self._filing: dict[str, str] = {}  # saved conversation -> "filing", or why filing didn't finish
+        self._quiet: dict[str, float] = {}  # thread id -> when its last answer ended (see autosave)
+        saving.policy(settings)  # a mistake in the settings shows at start, not at the first save
         self._lock = threading.Lock()
 
     def new_thread(self, recipe_id: str, opts: dict | None = None) -> dict:
@@ -239,20 +242,143 @@ class Runtime:
         try:
             with self.vault.lock:
                 entry = self.vault.entry(self.vault.resolve(name))
+                meta = entry.meta
+                notes, journal = [], []  # the day's journal line is bookkeeping, not a note it was filed into
+                for link in meta.get("notes") or []:
+                    target = str(link).strip("[]").split("|")[0]
+                    path = self.vault.resolve_link(target) or ""
+                    (journal if path.startswith("journal/") else notes).append(target)
         except VaultError:
             return None  # removed from the brain since
-        meta = entry.meta
+        undone = bool(meta.get("filing_undone"))
         if self._filing.get(name) == "filing" or _claim_active(meta):
             status, detail = "filing", ""  # until the librarian is done, even if the summary is written
         elif meta.get("status") != "draft":
             status, detail = "filed", ""
         else:  # the transcript is in the brain; the librarian hasn't filed it (yet)
-            status, detail = "waiting", self._filing.get(name, "")
+            status, detail = "waiting", "" if undone else self._filing.get(name, "")
         items = self.store.items(thread["id"])
         return {"name": name, "path": entry.path, "status": status, "detail": detail,
-                "summary": entry.summary if status == "filed" else "",
-                "notes": [str(n).strip("[]") for n in meta.get("notes") or []],
+                "summary": entry.summary if status == "filed" else "", "notes": notes, "journal": journal,
+                "undone": undone and status == "waiting",
                 "up_to_date": bool(items) and thread["state"].get("saved_seq") == items[-1]["seq"]}
+
+    # ------------------------------------------------ looking over what was filed
+
+    def _filed(self, thread_id: str) -> str:
+        """The name of a conversation's place in the brain, if the librarian is done filing it."""
+        thread = self.store.thread(thread_id)
+        if thread is None:
+            raise KeyError(f"unknown thread '{thread_id}'")
+        saved = self.saved(thread)
+        if saved is None or saved["status"] != "filed":
+            raise RuntimeError("this conversation isn't filed into notes")
+        return saved["name"]
+
+    def filing(self, thread_id: str) -> list[dict] | None:
+        """What the librarian changed when it last filed this conversation; None when that isn't known
+        (the vault has no history) or it isn't filed."""
+        try:
+            return review.changes(self.vault, self._filed(thread_id))
+        except RuntimeError:
+            return None
+
+    def filing_diff(self, thread_id: str, path: str) -> str:
+        return review.diff(self.vault, self._filed(thread_id), path)
+
+    def undo_filing(self, thread_id: str) -> dict:
+        """Put the notes back as they were before the last filing. The transcript stays in the brain."""
+        name = self._filed(thread_id)
+        result = review.undo(self.vault, name)
+        self._filing.pop(name, None)
+        return {**result, "saved": self.saved(self.store.thread(thread_id))}
+
+    # --------------------------------------------------- saving without being asked
+
+    def _policy(self, thread: dict) -> saving.Policy:
+        policy = saving.policy(self.settings, self.recipes.get(thread["recipe"]))
+        if policy.mode == "always" and (thread["state"].get("options") or {}).get("access") == "read":
+            # A read-only conversation changes nothing by itself: saving it is the user's call.
+            return saving.Policy("ask", policy.min_turns, policy.idle_minutes)
+        return policy
+
+    def _unsaved(self, thread: dict, policy: saving.Policy) -> int | None:
+        """The last message's number when the conversation is long enough to keep and the brain doesn't
+        have all of it; None when there is nothing to save (or it is still answering or being filed)."""
+        if thread["id"] in self._active or self._filing.get(thread.get("saved_to_brain") or "") == "filing":
+            return None
+        items = self.store.items(thread["id"])
+        if saving.turns(items) < policy.min_turns or not any(i["kind"] == "assistant" for i in items):
+            return None
+        last = items[-1]["seq"]
+        saved = thread.get("saved_to_brain") and thread["state"].get("saved_seq") == last
+        return None if saved else last
+
+    def leave(self, thread_id: str) -> dict:
+        """The user left a conversation. By the saving policy it is saved now ("saved"), the user is to be
+        asked ("ask"; `again` when an earlier part is in the brain already), or nothing happens ("none")."""
+        thread = self.store.thread(thread_id)
+        if thread is None:
+            raise KeyError(f"unknown thread '{thread_id}'")
+        policy = self._policy(thread)
+        last = None if policy.mode == "never" else self._unsaved(thread, policy)
+        if last is None:
+            return {"action": "none"}
+        if policy.mode == "always":
+            self._quiet.pop(thread_id, None)
+            return {"action": "saved", "saved": self.save_thread(thread_id)}
+        if thread["state"].get("save_declined_seq") == last:
+            return {"action": "none"}  # asked before, and nothing was said since
+        return {"action": "ask", "again": bool(thread.get("saved_to_brain"))}
+
+    def decline_save(self, thread_id: str) -> None:
+        """The user doesn't want this conversation saved: don't offer again until it goes on."""
+        thread = self.store.thread(thread_id)
+        if thread is None:
+            raise KeyError(f"unknown thread '{thread_id}'")
+        items = self.store.items(thread_id)
+        if items and thread_id not in self._active:
+            state = thread["state"]
+            state["save_declined_seq"] = items[-1]["seq"]
+            self.store.update_thread(thread_id, touch=False, state=state)
+
+    def autosave(self, now: float | None = None) -> list[str]:
+        """Save the conversations whose policy is "always" and that have been quiet for long enough, so
+        one is kept even when its tab was simply closed. Only conversations answered since the harness
+        started are looked at: turning "always" on never files a backlog of old chats."""
+        now = time.monotonic() if now is None else now
+        saved = []
+        for thread_id, since in list(self._quiet.items()):
+            thread = self.store.thread(thread_id)
+            policy = self._policy(thread) if thread else None
+            if policy is None or policy.mode != "always":
+                self._quiet.pop(thread_id, None)
+                continue
+            if thread_id in self._active or now - since < policy.idle_minutes * 60:
+                continue
+            self._quiet.pop(thread_id, None)
+            if self._unsaved(thread, policy) is None:
+                continue
+            try:
+                self.save_thread(thread_id)
+                saved.append(thread_id)
+            except Exception:  # the next answer in it puts it back in line
+                traceback.print_exc()
+        return saved
+
+    def start_autosave(self, interval: float = 30.0) -> threading.Event:
+        """Run `autosave` in the background; returns the event that stops it."""
+        stop = threading.Event()
+
+        def loop():
+            while not stop.wait(interval):
+                try:
+                    self.autosave()
+                except Exception:
+                    traceback.print_exc()
+
+        threading.Thread(target=loop, daemon=True, name="autosave").start()
+        return stop
 
     def cancel(self, run_id: str) -> bool:
         run = self.runs.get(run_id)
@@ -336,6 +462,7 @@ class Runtime:
             self.store.update_thread(thread["id"], **fields)
             with self._lock:
                 self._active.pop(thread["id"], None)
+            self._quiet[thread["id"]] = time.monotonic()
             if save_asked.is_set():  # now that the answer is complete and stored
                 try:
                     run.emit({"type": "saved", "saved": self.save_thread(thread["id"])})

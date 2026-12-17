@@ -346,6 +346,7 @@ class Vault:
             if data is None:
                 p.unlink(missing_ok=True)
             else:
+                p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
         for rel in reversed(tx.new_dirs):
             with contextlib.suppress(OSError):
@@ -698,6 +699,22 @@ class Vault:
             self._after_change(rel)
         return rel
 
+    def restore(self, rel: str, data: bytes | None) -> None:
+        """Put a file back as it was at an earlier time (None: it didn't exist then, so it is removed,
+        and so is a folder that this leaves empty). For undoing changes from the vault's history, not
+        for agents; indexes are left to the caller (refresh_all)."""
+        rel = self.norm(rel)
+        if data is not None:
+            self._write_bytes(rel, data)
+            return
+        if not self.abs(rel).is_file():
+            return
+        self._remove(rel)
+        folder = self.abs(rel).parent
+        while folder != self.root and not any(folder.iterdir()):
+            folder.rmdir()
+            folder = folder.parent
+
     def append_log(self, name: str, record: dict) -> None:
         """Append a JSON record to .brain/log/<name>-<YYYY-MM>.jsonl (committed with the transaction)."""
         now = dt.datetime.now().astimezone()
@@ -817,6 +834,7 @@ class Vault:
                 raise VaultError(f"{note} is not a conversation")
             self._write(f"{self.parent(note)}/transcript.md", transcript)
             doc.meta.update(status="draft", updated=today(), ingest_attempts=0, chars=len(transcript))
+            doc.meta.pop("filing_undone", None)  # saved again: the librarian may file it again
             self._save(note, doc)
             self._after_change(note)
             return {"name": Path(note).stem, "path": note, "updated": True}

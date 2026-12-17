@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stands in for the Codex CLI in the end-to-end tests: device sign-in, the model catalog and an
-`exec --json` chat turn. "Signed in" is a marker file.
+`exec --json` chat turn ("!search <query>" as the last line plays its own web search). "Signed in" is a
+marker file.
 
 Device sign-in waits until the test creates `codex.approve` next to the marker, which plays the part
 of the user entering the code on OpenAI's page.
@@ -40,6 +41,19 @@ def chat(args: list[str]) -> int:
     lines = [line.strip() for line in prompt.splitlines() if line.strip()]
     if not resumed:
         out({"type": "thread.started", "thread_id": session})
+    if lines and lines[-1].startswith("!search"):
+        # Like the real CLI's own web search: it says what it searched and opened, not what it found.
+        query = lines[-1][7:].strip()
+        out({"type": "item.started", "item": {"id": "ws_1", "type": "web_search", "query": query}})
+        out({"type": "item.completed", "item": {"id": "ws_1", "type": "web_search", "query": query,
+                                                "action": {"type": "search", "query": query}}})
+        out({"type": "item.completed", "item": {"id": "ws_2", "type": "web_search", "query": "",
+                                                "action": {"type": "open_page", "url": "https://example.com/opened"}}})
+        out({"type": "item.completed", "item": {"type": "agent_message", "text": (
+            f"Found it for {query} ([the guide](https://example.com/guide)).")}})
+        out({"type": "turn.completed", "usage": {"input_tokens": 3000 * turns, "cached_input_tokens": 0,
+                                                 "output_tokens": 40 * turns}})
+        return 0
     out({"type": "item.completed", "item": {"type": "agent_message", "text": (
         f"Codex here (model {model}, effort {effort}, {'resumed' if resumed else 'new'} session): "
         f"{lines[-1] if lines else ''}")}})

@@ -6,23 +6,24 @@ import {
   fileText,
   newChat,
   open,
+  openSaved,
+  savedPanel,
+  savedState,
   sidebarThread,
   toolMessage,
   unique,
   vaultFiles,
+  writeNote,
 } from "./helpers";
 
 // Saving a conversation into the brain: the transcript at once, then the librarian (the scripted model
 // plays it, see e2e/stack/server.py) files it into notes.
 
 const saveButton = (page: Page) => page.getByRole("button", { name: "Save to brain", exact: true });
-const savedState = (page: Page) => page.locator(".saved-state");
-const savedPanel = (page: Page) => page.getByRole("dialog", { name: "Saved to the brain" });
 
 /** The saved conversation's name in the brain, read from the panel. */
 async function savedName(page: Page): Promise<string> {
-  if (!(await savedPanel(page).count())) await savedState(page).click();
-  const name = (await savedPanel(page).locator(".note-chip").first().textContent()) || "";
+  const name = (await (await openSaved(page)).locator(".note-chip").first().textContent()) || "";
   await page.keyboard.press("Escape");
   await expect(savedPanel(page)).toHaveCount(0);
   return name;
@@ -47,13 +48,14 @@ test("a conversation is saved, filed into notes, and shown as in the brain", asy
   await expect(savedState(page)).toHaveText("In the brain · 1 note", { timeout: 15_000 });
   await expect(sidebarThread(page, `pity rules ${word}`)).toContainText("in the brain");
 
-  await savedState(page).click();
+  // The librarian is done: the panel opens by itself and says what it did.
   const panel = savedPanel(page);
+  await expect(panel).toBeVisible();
   await expect(panel).toContainText("A test conversation.");
   const name = (await panel.locator(".note-chip").first().textContent())!;
   expect(name).toMatch(new RegExp(`^\\d{4}-\\d{2}-\\d{2}-pity-rules-${word}$`));
   await expect(panel).toContainText("Filed into");
-  await expect(panel.locator(".note-chip").last()).toHaveText(`filed-${name}`);
+  await expect(panel.getByRole("button", { name: `filed-${name}`, exact: true })).toBeVisible();
   await expectNoViolations(page);
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
@@ -88,7 +90,7 @@ test("messages after saving can be saved too, into the same conversation", async
 
   await ask(page, `second part ${word}`);
   await expect(more).toBeVisible();
-  await savedState(page).click();
+  await openSaved(page);
   await expect(savedPanel(page)).toContainText("Messages since then are not in the brain yet.");
   await page.keyboard.press("Escape");
   expect(transcriptOf(name)).not.toContain(`second part ${word}`);
@@ -99,7 +101,7 @@ test("messages after saving can be saved too, into the same conversation", async
   await expect(more).toHaveCount(0);
   expect(await savedName(page)).toBe(name);
   expect(transcriptOf(name)).toContain(`## User\n\nsecond part ${word}`);
-  await savedState(page).click();
+  await openSaved(page);
   await expect(savedPanel(page)).toContainText("A test conversation, continued.");
   expect(vaultFiles("conversations").filter((f) => f.includes(word) && f.endsWith("transcript.md"))).toHaveLength(1);
 });
@@ -174,4 +176,76 @@ test("the agent saves the conversation when asked to in the chat", async ({ page
   const transcript = transcriptOf(await savedName(page));
   expect(transcript).toContain(`asked in chat ${word}`);
   expect(transcript).toContain("## Assistant\n\nTool said: This conversation will be saved"); // the answer is in it
+});
+
+test("what the librarian changed can be looked over and taken back", async ({ page }) => {
+  await open(page);
+  const word = unique();
+  const old = {
+    path: `topics/banners-${word}.md`,
+    title: `Banners ${word}`,
+    summary: "Banner rules.",
+    body: "Monthly.",
+  };
+  await writeNote(page, old);
+  await newChat(page);
+  await ask(page, `banner talk ${word} !append banners-${word}`);
+  await saveButton(page).click();
+  await expect(savedState(page)).toHaveText("In the brain · 2 notes", { timeout: 15_000 });
+
+  const panel = savedPanel(page);
+  await expect(panel).toBeVisible(); // by itself, once the librarian is done
+  const name = (await panel.locator(".note-chip").first().textContent())!;
+  await expect(panel).toContainText("What the librarian changed");
+  const rows = panel.locator(".filing-row");
+  await expect(rows).toHaveCount(2);
+  const made = rows.filter({ hasText: `Filed from ${name}` });
+  const changed = rows.filter({ hasText: old.title });
+  await expect(made.locator(".filing-kind")).toHaveText("New");
+  await expect(changed.locator(".filing-kind")).toHaveText("Updated");
+  await changed.getByRole("button", { name: `what changed in ${old.title}` }).click();
+  await expect(changed.locator(".filing-diff")).toContainText(`+Noted in [[${name}]].`);
+  await expectNoViolations(page);
+
+  // A note in the list opens beside the conversation, like everywhere else.
+  await changed.getByRole("button", { name: old.title, exact: true }).click();
+  await expect(
+    page.getByRole("complementary", { name: "Note" }).getByRole("heading", { name: old.title }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close note" }).click();
+
+  // Taking it back: the notes are as before, the transcript stays, and nothing files it again by itself.
+  await openSaved(page);
+  page.once("dialog", (dialog) => {
+    expect(dialog.message()).toContain("Put these 2 notes back as they were");
+    dialog.accept();
+  });
+  await panel.getByRole("button", { name: "Undo filing" }).click();
+  await expect(savedState(page)).toHaveText("Saved, filing undone");
+  await expect(panel).toContainText("You took the filing back");
+  await expect(panel).not.toContainText("What the librarian changed");
+  expect(vaultFiles("topics").filter((f) => f.endsWith(`filed-${name}.md`))).toHaveLength(0);
+  expect(fileText(vaultFiles("topics").find((f) => f.endsWith(`banners-${word}.md`))!)).not.toContain("Noted in");
+  expect(transcriptOf(name)).toContain(`banner talk ${word}`);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "File now" }).click();
+  await expect(savedState(page)).toHaveText("In the brain · 2 notes", { timeout: 15_000 });
+  await expect(panel.locator(".filing-row")).toHaveCount(2);
+});
+
+test("undo can be called off", async ({ page }) => {
+  await open(page);
+  const word = unique();
+  await ask(page, `keep it ${word}`);
+  await saveButton(page).click();
+  await expect(savedState(page)).toHaveText("In the brain · 1 note", { timeout: 15_000 });
+  const panel = await openSaved(page);
+  page.once("dialog", (dialog) => {
+    expect(dialog.message()).toContain("Put this note back as it was");
+    dialog.dismiss();
+  });
+  await panel.getByRole("button", { name: "Undo filing" }).click();
+  await expect(savedState(page)).toHaveText("In the brain · 1 note");
+  await expect(panel.locator(".filing-row")).toHaveCount(1);
 });

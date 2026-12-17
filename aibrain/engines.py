@@ -32,6 +32,7 @@ class Task:
     system: str
     prompt: str
     tools: list[str]      # brain tools this task may use
+    job: str = ""         # what it is working on, recorded with every change it makes (see tools.Context)
 
 
 @dataclass
@@ -61,7 +62,7 @@ class ToolRunner:
     def __init__(self, vault: Vault, task: Task, import_roots: list[Path]):
         self.vault = vault
         self.allowed = set(task.tools)
-        self.ctx = Context(actor=f"agent:{task.role}", import_roots=import_roots)
+        self.ctx = Context(actor=f"agent:{task.role}", job=task.job, import_roots=import_roots)
         self.calls: list[str] = []
 
     def schemas(self) -> list:
@@ -217,6 +218,8 @@ class CliEngine(Engine):
     def _serve_args(self, task: Task) -> list[str]:
         args = ["-m", "aibrain.cli", "serve", str(self.vault.root), "--actor", f"agent:{task.role}",
                 "--tools", ",".join(task.tools)]
+        if task.job:
+            args += ["--job", task.job]
         for root in self.import_roots:
             args += ["--import-root", str(root)]
         return args

@@ -5,14 +5,23 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, Note } from "@/lib/api";
-import { areaSlot, BrainGraph as Graph, counts, GraphNode, linked, matches, neighborhood } from "@/lib/graph";
+import {
+  areaSlot,
+  BrainGraph as Graph,
+  counts,
+  GraphNode,
+  linked,
+  matches,
+  neighborhood,
+  resolveNote,
+} from "@/lib/graph";
 import { layout3d } from "@/lib/graph3d";
 import { scramble } from "@/lib/motion";
 import { BrainLoader } from "./BrainLoader";
 import { BrainScene, type SceneHandle } from "./BrainScene";
 import { Clock } from "./Clock";
 import { Mark } from "./Mark";
-import { Markdown } from "./Messages";
+import { Markdown, NoteLinks } from "./Notes";
 import "./hud.css";
 
 const ZOOMS = [1, 1.7, 2.9, 4.8];
@@ -92,7 +101,19 @@ function NoteSheet({
         <div>
           <div className="hud-bracket">Note</div>
           <div className="hud-body">
-            {note ? <Markdown text={note.body} /> : <span className="hud-hint">Reading_</span>}
+            {note ? (
+              // A link in the note's text goes to that note, when the map has it.
+              <NoteLinks
+                value={(target) => {
+                  const id = resolveNote(graph, target);
+                  if (id) onSelect(id);
+                }}
+              >
+                <Markdown text={note.body} />
+              </NoteLinks>
+            ) : (
+              <span className="hud-hint">Reading_</span>
+            )}
           </div>
         </div>
       </article>
@@ -100,7 +121,15 @@ function NoteSheet({
   );
 }
 
-export function BrainHud({ onFail, onChat }: { onFail: (e: unknown) => void; onChat: () => void }) {
+export function BrainHud({
+  onFail,
+  onChat,
+  open,
+}: {
+  onFail: (e: unknown) => void;
+  onChat: () => void;
+  open?: string | null; // a note to start on, opened for reading (its path or name)
+}) {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [entered, setEntered] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -119,6 +148,12 @@ export function BrainHud({ onFail, onChat }: { onFail: (e: unknown) => void; onC
   useEffect(() => {
     refresh();
   }, [refresh]);
+  useEffect(() => {
+    const id = graph && open ? resolveNote(graph, open) : null;
+    if (!id) return;
+    setSelected(id);
+    setReading(true);
+  }, [graph, open]);
   useEffect(() => {
     const query = matchMedia("(max-width: 767px)");
     const update = () => setNarrow(query.matches);

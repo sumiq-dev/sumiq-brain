@@ -143,3 +143,24 @@ export function counts(graph: BrainGraph): { notes: number; folders: number; lin
     links: graph.edges.filter((e) => e.kind === "link").length,
   };
 }
+
+/**
+ * The note or folder a link in a note's text points at ([[name]], [[folder/name]] or a folder's path), as
+ * the id of its node. Names are unique in a brain and case doesn't matter; null when nothing fits.
+ */
+export function resolveNote(graph: BrainGraph, target: string): string | null {
+  const t = target
+    .trim()
+    .replace(/\.md$/, "")
+    .replace(/^\/+|\/+$/g, "");
+  const ids = new Set(graph.nodes.map((n) => n.id));
+  if (t === "" || t === "index") return ids.has("index.md") ? "index.md" : null;
+  for (const id of [`${t}.md`, `${t}/index.md`]) if (ids.has(id)) return id;
+  if (t.includes("/")) return null;
+  const name = t.toLowerCase();
+  const named = graph.nodes
+    .filter((n) => n.kind === "note" && n.id.slice(n.id.lastIndexOf("/") + 1, -3).toLowerCase() === name)
+    .map((n) => n.id)
+    .sort();
+  return named[0] ?? null;
+}

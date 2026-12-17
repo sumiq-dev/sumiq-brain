@@ -633,6 +633,46 @@ def test_codex_chat_end_to_end(vault, tmp_path):
     assert events[-1]["usage"] == {"input_tokens": 40, "cache_read_tokens": 60, "output_tokens": 5}  # per turn
 
 
+FAKE_CODEX_SEARCH = """#!{py}
+import json, sys
+if sys.argv[1:3] == ["login", "status"]:
+    sys.exit(0)
+sys.stdin.read()
+def emit(e): print(json.dumps(e), flush=True)
+emit({{"type": "thread.started", "thread_id": "t"}})
+emit({{"type": "item.started", "item": {{"id": "ws_1", "type": "web_search", "query": "pity rules"}}}})
+emit({{"type": "item.completed", "item": {{"id": "ws_1", "type": "web_search", "query": "pity rules",
+      "action": {{"type": "search", "query": "pity rules"}}}}}})
+emit({{"type": "item.completed", "item": {{"id": "ws_2", "type": "web_search", "query": "",
+      "action": {{"type": "open_page", "url": "https://a.example/pity"}}}}}})
+emit({{"type": "item.completed", "item": {{"type": "agent_message",
+      "text": "Hard pity is 90 ([guide](https://a.example/pity), [wiki](https://b.example/wiki))."}}}})
+emit({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 5}}}})
+"""
+
+
+def test_codex_web_search_gives_the_answer_its_sources(vault, tmp_path):
+    script = tmp_path / "codex"
+    script.write_text(FAKE_CODEX_SEARCH.format(py=sys.executable))
+    script.chmod(0o755)
+    rt = make_runtime(vault, tmp_path, {"kind": "codex", "command": str(script)},
+                      {"standard": Recipe("standard", "Standard", web=True)})
+    tid = rt.new_thread("standard")["id"]
+    events = finish(rt.start(tid, "what is the hard pity?"))
+    calls = [(e["id"], e["args"]) for e in events if e["type"] == "tool_call"]
+    assert calls == [("ws_1", {"query": "pity rules"}), ("ws_2", {"query": ""})]  # each search step once
+    results = [e for e in events if e["type"] == "tool_result"]
+    assert [r["id"] for r in results] == ["ws_1", "ws_2", "ws_2"]
+    assert "sources" not in results[0]  # a search says what was asked, not what was found
+    assert results[1]["sources"] == [{"url": "https://a.example/pity", "title": "", "kind": "page"}]
+    # The page the answer cites beyond the one it opened.
+    assert results[2]["sources"] == [{"url": "https://b.example/wiki", "title": "wiki", "kind": "result"}]
+    kinds = [e["type"] for e in events]
+    assert kinds.index("text") > max(i for i, k in enumerate(kinds) if k == "tool_result")
+    stored = [i for i in rt.store.items(tid) if i["kind"] == "tool_result"]
+    assert [s.get("sources", [{}])[0].get("url") for s in stored] == [None, "https://a.example/pity", "https://b.example/wiki"]
+
+
 def test_codex_not_signed_in(vault, tmp_path):
     rt = make_runtime(vault, tmp_path, {"kind": "codex", "command": fake_codex(tmp_path, signed_in=False)})
     tid = rt.new_thread("standard")["id"]

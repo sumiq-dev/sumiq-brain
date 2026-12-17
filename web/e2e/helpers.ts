@@ -207,3 +207,17 @@ export const mapNode = (page: Page, id: string) => page.locator(`.hud-node[data-
 export const callout = (page: Page) => page.locator(".hud-callout");
 /** An opened note, on the right. */
 export const noteSheet = (page: Page) => page.locator(".hud-note");
+
+// ---------- saved conversations ----------
+
+export const savedState = (page: Page) => page.locator(".saved-state");
+export const savedPanel = (page: Page) => page.getByRole("dialog", { name: "Saved to the brain" });
+
+/** The panel behind "In the brain": it opens by itself when the librarian finishes, else with a click. */
+export async function openSaved(page: Page): Promise<Locator> {
+  await expect(async () => {
+    if (!(await savedPanel(page).isVisible())) await savedState(page).click();
+    await expect(savedPanel(page)).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  return savedPanel(page);
+}

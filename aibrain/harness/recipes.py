@@ -36,6 +36,7 @@ class Recipe:
     workspaces: list[Path] = field(default_factory=list)
     shell_allow: list[str] = field(default_factory=list)  # commands that need no approval
     approve_writes: bool = True     # file writes need approval
+    save: str | None = None         # always | ask | never: overrides conversations.save for this recipe
 
     @classmethod
     def from_dict(cls, recipe_id: str, data: dict) -> "Recipe":
@@ -46,6 +47,9 @@ class Recipe:
         if unknown:
             raise RecipeError(f"recipe '{recipe_id}': unknown tools {sorted(unknown)}; use files, shell, web")
         workspaces = [Path(p).expanduser().resolve() for p in data.get("workspaces") or []]
+        save = data.get("save")
+        if save is not None and save not in ("always", "ask", "never"):
+            raise RecipeError(f"recipe '{recipe_id}': save must be always, ask or never")
         recipe = cls(
             id=recipe_id, name=str(data.get("name") or recipe_id),
             description=str(data.get("description") or ""),
@@ -54,7 +58,7 @@ class Recipe:
             files=bool(tools.get("files", False)), shell=bool(tools.get("shell", False)),
             web=bool(tools.get("web", True)), workspaces=workspaces,
             shell_allow=[str(c) for c in data.get("shell_allow") or []],
-            approve_writes=bool(data.get("approve_writes", True)),
+            approve_writes=bool(data.get("approve_writes", True)), save=save,
         )
         if (recipe.files or recipe.shell) and not workspaces:
             raise RecipeError(f"recipe '{recipe_id}': files/shell tools need at least one workspace folder")
@@ -103,4 +107,5 @@ shell_allow:                    # exact command prefixes that run without asking
   - git status
   - git diff
 approve_writes: true            # ask before writing or editing files
+save: always                    # optional: always | ask | never, instead of conversations.save in the settings
 """

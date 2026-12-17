@@ -16,6 +16,7 @@ from .vault import INDEX, Vault, VaultError
 class Context:
     actor: str = "agent:unknown"
     import_roots: list[Path] = field(default_factory=list)
+    job: str = ""  # what the agent is working on, e.g. "filing <source>": recorded with each change it makes
 
 
 @dataclass
@@ -61,7 +62,8 @@ def call(vault: Vault, name: str, args: dict, ctx: Context) -> str:
     with vault.lock:
         if not t.writes:
             return t.handler(vault, args, ctx)
-        with vault.transaction(ctx.actor, t.message(args) if t.message else name) as tx:
+        message = t.message(args) if t.message else name
+        with vault.transaction(ctx.actor, f"{message} [{ctx.job}]" if ctx.job else message) as tx:
             result = t.handler(vault, args, ctx)
     if tx.commit_error:
         result += f"\n(warning: saved, but the git commit failed: {tx.commit_error})"

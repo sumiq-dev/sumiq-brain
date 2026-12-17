@@ -45,6 +45,11 @@ class GitStore:
             env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = FALLBACK_EMAIL
         return env
 
+    def blob(self, rev: str, path: str) -> bytes | None:
+        """A file as it was at a commit, or None if it didn't exist then."""
+        out = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.root, capture_output=True)
+        return out.stdout if out.returncode == 0 else None
+
     def commit(self, paths: list[str], message: str, author: str) -> bool:
         """Stage the given vault-relative paths (including deletions) and commit them.
         Returns False if there was nothing to commit."""

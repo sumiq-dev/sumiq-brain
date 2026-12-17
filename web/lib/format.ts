@@ -1,4 +1,4 @@
-// [[note-name]] and [[path|Alias]] become chips; the brain browser will make them clickable.
+// [[note-name]] and [[path|Alias]] become chips that open the note (see components/Notes.tsx).
 export function withNoteLinks(text: string): string {
   return text.replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g, (_m, target: string, alias?: string) => {
     const label = (alias || target).trim().replace(/[[\]]/g, "");

@@ -17,11 +17,11 @@ def source_name(prompt: str) -> str:
     return prompt.split("[[")[1].split("]]")[0]
 
 
-def good_agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None):
+def good_agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
     """Behaves like a librarian: writes a note citing the source and summarizes the source."""
     assert role == "librarian"
     name = source_name(prompt)
-    ctx = Context(actor="agent:librarian")
+    ctx = Context(actor="agent:librarian", job=job)
     text = call(vault, "read_source", {"name": name}, ctx)
     call(vault, "write_note", {"path": "topics/pity.md", "title": "Pity", "summary": "Pity rules.",
                                "body": f"{text.splitlines()[-1]} ([[{name}]])", "sources": [name]}, ctx)
@@ -30,7 +30,7 @@ def good_agent(role, prompt, vault, settings, provider=None, model=None, import_
     return Result("filed it")
 
 
-def lazy_agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None):
+def lazy_agent(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
     return Result("I did nothing", "max_turns")
 
 
@@ -230,3 +230,13 @@ def test_outline_drops_deep_levels_when_too_big(vault):
     full = vault.outline()
     assert full.splitlines()[0].startswith("- ./") and "    - projects/a/b/ — B." in full
     assert "projects/a/b" not in vault.outline(max_lines=10)
+
+
+def test_every_change_of_a_filing_says_which_filing_it_is(vault, librarian, monkeypatch):
+    from conftest import git_log
+    monkeypatch.setattr(lib, "run_agent", good_agent)
+    drop(vault, "pity.md", "# Pity\n\nHard pity is 90.")
+    name = librarian.run_once()[0].source
+    log = git_log(vault)
+    assert f"agent:librarian|agent:librarian: write topics/pity.md [filing {name}]" in log
+    assert f"agent:librarian|agent:librarian: start filing {name}" in log
