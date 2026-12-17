@@ -28,7 +28,7 @@ services:
       - ./data/vault:/vault          # the brain itself: plain files, open it in Obsidian
       - ./data/config:/config        # platform settings (providers, agent models)
       - ./data/home:/home/brain      # CLI sign-ins and chat history survive restarts
-      - ./data/workspaces:/workspaces  # project folders agents may work on (see recipes)
+      - ./data/workspaces:/workspaces  # the code of your projects (Projects in the chat's sidebar)
 
   # Web search for every model: a private SearXNG that asks the public search engines, with no account or
   # key. Claude and Codex models search on their own; local and OpenAI-compatible models use this one.

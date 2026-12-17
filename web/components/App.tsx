@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
+import { ProjectsDialog } from "./Projects";
 import { PaperclipIcon, Pending, PendingFiles } from "./Attachments";
 import { BrainHud } from "./BrainHud";
 import { ChatControls } from "./Controls";
@@ -111,7 +112,8 @@ export default function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null); // the open conversation's place in the brain
-  const [newRecipe, setNewRecipe] = useState("standard");
+  const [newRecipe, setNewRecipe] = useState("standard"); // the setup of the next new chat (a project's, or a plain one)
+  const [plainRecipe, setPlainRecipe] = useState("standard"); // the plain setup picked last, for chats without a project
   const [draft, setDraft] = useState("");
   const [files, setFiles] = useState<Pending[]>([]); // attached to the message being written
   const [dropping, setDropping] = useState(false);
@@ -121,6 +123,7 @@ export default function App() {
   const [offer, setOffer] = useState<{ id: string; again: boolean; saved: boolean } | null>(null);
   const shown = useRef<string | null>(null); // the conversation that was open before this one
   const [showAccounts, setShowAccounts] = useState(false);
+  const [showProjects, setShowProjects] = useState(false);
   const [view, setView] = useState<"chat" | "brain">("chat");
   const [menu, setMenu] = useState(false); // phones: the list of conversations, opened from the top bar
   // The note open beside the chat is the last of these; the ones before it are where "Back" goes.
@@ -324,6 +327,18 @@ export default function App() {
   const thread = threads.find((t) => t.id === current);
   const offered = offer ? threads.find((t) => t.id === offer.id) : undefined;
   const recipe = recipes.find((r) => r.id === (thread?.recipe || newRecipe));
+  // The sidebar shows one project at a time (or the chats without one): the open conversation's, else the
+  // one new chats start in.
+  const projectOf = (recipeId: string) => recipes.find((r) => r.id === recipeId)?.project ?? null;
+  const scope = recipe?.project ?? null;
+  const projectRecipes = recipes.filter((r) => r.project);
+  const plainRecipes = recipes.filter((r) => !r.project);
+  const scopeThreads = threads.filter((t) => projectOf(t.recipe) === scope);
+  const chooseScope = (recipeId: string | null) => {
+    setNewRecipe(recipeId ?? plainRecipe);
+    setCurrent(null);
+    setMenu(false);
+  };
 
   // A new chat starts from its recipe's defaults; an open conversation keeps its own options.
   useEffect(() => {
@@ -386,28 +401,77 @@ export default function App() {
               <button
                 className="btn primary new-chat-btn"
                 onClick={() => {
+                  if (thread) setNewRecipe(scope ? thread.recipe : plainRecipe); // stay in the open chat's project
                   setCurrent(null);
                   setMenu(false);
                 }}
               >
                 <PlusIcon />
-                New chat
+                {scope ? `New chat in ${recipe?.name}` : "New chat"}
               </button>
-              <div className="field">
-                <span className="field-label" aria-hidden>
-                  Agent for new chats
-                </span>
-                <select value={newRecipe} onChange={(e) => setNewRecipe(e.target.value)} aria-label="Agent recipe">
-                  {recipes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <nav className="scopes" aria-label="Project">
+                <div className="scopes-head">
+                  <span className="field-label">Project</span>
+                  <button
+                    className="btn-text"
+                    onClick={() => {
+                      setShowProjects(true);
+                      setMenu(false);
+                    }}
+                  >
+                    Manage projects
+                  </button>
+                </div>
+                <button
+                  className={`scope${scope === null ? " active" : ""}`}
+                  aria-current={scope === null ? "true" : undefined}
+                  onClick={() => chooseScope(null)}
+                >
+                  <span className="scope-name">No project</span>
+                  <span className="scope-count">{threads.filter((t) => projectOf(t.recipe) === null).length}</span>
+                </button>
+                {projectRecipes.map((r) => (
+                  <button
+                    key={r.id}
+                    className={`scope${scope === r.project ? " active" : ""}`}
+                    aria-current={scope === r.project ? "true" : undefined}
+                    onClick={() => chooseScope(r.id)}
+                    title={r.workspaces[0]}
+                  >
+                    <span className="scope-name">{r.name}</span>
+                    <span className="scope-count">{threads.filter((t) => t.recipe === r.id).length}</span>
+                  </button>
+                ))}
+              </nav>
+              {scope === null && plainRecipes.length > 1 && (
+                <div className="field">
+                  <span className="field-label" aria-hidden>
+                    Agent for new chats
+                  </span>
+                  <select
+                    value={plainRecipes.some((r) => r.id === newRecipe) ? newRecipe : plainRecipe}
+                    onChange={(e) => {
+                      setPlainRecipe(e.target.value);
+                      setNewRecipe(e.target.value);
+                    }}
+                    aria-label="Agent recipe"
+                  >
+                    {plainRecipes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
-            <nav className="threads" aria-label="Conversations">
-              {threads.map((t) => (
+            <nav
+              className="threads"
+              aria-label="Conversations"
+              data-heading={scope ? `Chats in ${recipe?.name}` : "Chats without a project"}
+            >
+              {scopeThreads.length === 0 && <p className="threads-empty">No chats here yet.</p>}
+              {scopeThreads.map((t) => (
                 <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
                   <button
                     className="thread-title"
@@ -419,7 +483,7 @@ export default function App() {
                   >
                     {t.title}
                     <span className="thread-meta">
-                      {recipes.find((r) => r.id === t.recipe)?.name || t.recipe} ·{" "}
+                      {!scope && <>{recipes.find((r) => r.id === t.recipe)?.name || t.recipe} · </>}
                       {new Date(t.updated).toLocaleDateString()}
                       {t.saved_to_brain && " · in the brain"}
                     </span>
@@ -457,6 +521,27 @@ export default function App() {
             </div>
           </div>
         </aside>
+        {showProjects && (
+          <ProjectsDialog
+            onClose={() => setShowProjects(false)}
+            onChat={(recipe) => {
+              setNewRecipe(recipe);
+              setCurrent(null);
+              setView("chat");
+            }}
+            onThread={(id) => {
+              refreshThreads();
+              setCurrent(id);
+              setView("chat");
+            }}
+            onNote={openNote}
+            onChanged={() => {
+              api.recipes().then(setRecipes).catch(fail);
+              refreshThreads();
+            }}
+            onFail={fail}
+          />
+        )}
         {showAccounts && (
           <AccountsDialog
             onClose={() => setShowAccounts(false)}
@@ -467,6 +552,7 @@ export default function App() {
         <main className="main">
           <header className="topbar">
             <span className="title">{thread?.title || "New chat"}</span>
+            {recipe?.project && <span className="project-tag">Project</span>}
             <span className="recipe-name">{recipe?.name}</span>
             <ToolBadges recipe={recipe} />
             {current && items.some((i) => i.kind === "assistant") && (

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..settings import Settings
 from ..vault import Vault
+from .projects import Projects
 from .recipes import load_recipes
 from .runtime import Runtime
 from .store import Store
@@ -32,10 +33,19 @@ def searxng_url(settings: Settings) -> str | None:
     return (settings.extras.get("web") or {}).get("searxng_url") or os.environ.get("BRAIN_SEARXNG_URL") or None
 
 
+def workspaces_root(settings: Settings) -> Path:
+    """The folder projects live in: projects.root in the settings, else $BRAIN_WORKSPACES (Docker sets
+    it to the mounted /workspaces), else a folder next to the harness data."""
+    conf = settings.extras.get("projects") or {}
+    root = (conf.get("root") if isinstance(conf, dict) else None) or os.environ.get("BRAIN_WORKSPACES")
+    return Path(root).expanduser() if root else harness_dir() / "workspaces"
+
+
 def runtime_for(vault: Vault, settings: Settings) -> Runtime:
     data = harness_dir()
+    projects = Projects(vault, workspaces_root(settings), recipes_dir(settings).parent / "projects.yaml")
     return Runtime(vault, settings, load_recipes(recipes_dir(settings)), Store(data / "harness.db"), data,
-                   searxng_url=searxng_url(settings))
+                   searxng_url=searxng_url(settings), projects=projects)
 
 
 def _short(args: dict, limit: int = 120) -> str:

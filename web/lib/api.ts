@@ -11,8 +11,30 @@ export type Recipe = {
   model: string | null;
   tools: { brain: boolean; files: boolean; shell: boolean; web: boolean };
   workspaces: string[];
+  project: string | null; // the project this setup belongs to, if any
   defaults: ThreadOptions;
 };
+
+/** A folder of code agents work on, with its place in the brain and the state of its code map. */
+export type Project = {
+  id: string;
+  name: string;
+  folder: string;
+  missing: boolean; // the folder is gone
+  recipe: string; // the agent setup for conversations in it
+  brain_folder: string;
+  git: boolean;
+  branch: string | null;
+  changed_files: number | null; // not committed
+  map: string | null; // the code map note, once written
+  mapped_at: string | null;
+  map_thread: string | null; // the conversation that maps (or mapped) it
+  commits_since_map: number | null;
+  mapping: boolean;
+};
+
+/** `folders`: folders in `root` that are not projects yet. */
+export type ProjectsState = { root: string; folders: string[]; projects: Project[] };
 
 export type Access = "read" | "ask" | "auto";
 
@@ -240,6 +262,12 @@ export const api = {
     }),
   setOptions: (id: string, options: Partial<ThreadOptions>) =>
     request<{ options: ThreadOptions }>(`/api/threads/${id}`, { method: "PATCH", body: JSON.stringify({ options }) }),
+  projects: () => request<ProjectsState>("/api/projects"),
+  addProject: (project: { name: string; folder?: string; git_url?: string }) =>
+    request<Project>("/api/projects", { method: "POST", body: JSON.stringify(project) }),
+  removeProject: (id: string) => request<{ removed: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+  /** Have an agent write (or bring up to date) the project's code map; the work is a conversation. */
+  mapProject: (id: string) => request<{ thread: string; run: string }>(`/api/projects/${id}/map`, { method: "POST" }),
   deleteThread: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}`, { method: "DELETE" }),
   send: (id: string, text: string, attachments: string[] = []) =>
     request<{ run_id: string }>(`/api/threads/${id}/messages`, {

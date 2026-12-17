@@ -20,6 +20,7 @@ from ..vault import VaultError
 from . import options
 from .accounts import AccountError
 from .attachments import MAX_BYTES, AttachmentError, public
+from .projects import ProjectError
 from .runtime import Runtime
 
 
@@ -39,6 +40,12 @@ class Decision(BaseModel):
 
 class LoginCode(BaseModel):
     code: str
+
+
+class NewProject(BaseModel):
+    name: str
+    folder: str | None = None   # an existing folder in the workspaces root
+    git_url: str | None = None  # or a repository to clone (https only)
 
 
 class Forget(BaseModel):
@@ -89,6 +96,35 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     @app.get("/api/recipes", dependencies=api)
     def recipes():
         return [{**r.summary(), "defaults": options.defaults(r, runtime.settings)} for r in runtime.recipes.values()]
+
+    # Projects: folders of code with a place in the brain (see projects.py). Each is also a recipe.
+    @app.get("/api/projects", dependencies=api)
+    def projects():
+        return runtime.project_list()
+
+    @app.post("/api/projects", dependencies=api)
+    def add_project(body: NewProject):
+        try:
+            return runtime.add_project(body.name, body.folder or None, body.git_url or None)
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/projects/{pid}", dependencies=api)
+    def remove_project(pid: str):
+        try:
+            runtime.remove_project(pid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return {"removed": True}
+
+    @app.post("/api/projects/{pid}/map", dependencies=api)
+    def map_project(pid: str):
+        try:
+            return runtime.map_project(pid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except (ProjectError, options.OptionsError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/providers", dependencies=api)
     def providers():

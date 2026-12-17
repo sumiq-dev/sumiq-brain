@@ -46,6 +46,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 ENV BRAIN_VAULT=/vault \
     BRAIN_CONFIG=/config/config.yaml \
     BRAIN_RECIPES=/config/recipes \
+    BRAIN_WORKSPACES=/workspaces \
     BRAIN_WEB_DIR=/app/web \
     BRAIN_HOST=0.0.0.0 \
     BRAIN_PORT=8765 \

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import threading
 from http.server import ThreadingHTTPServer
@@ -108,6 +109,51 @@ def seed(vault_path: Path) -> None:
         call(vault, "read_note", {"name": name}, asking)
 
 
+ATLAS_MAP = """\
+A reading app: it turns long documents into study plans. TypeScript, a small Node server and a React client.
+
+## Run, test, build
+- `npm run dev`: server and client with reload
+- `npm test`: unit tests (vitest)
+
+## Where things are
+- `README.md`: what Atlas is and how to set it up
+- `src/server/`: the API; `plan.ts` builds a study plan from a document
+- `src/client/`: the React app; `Schedule.tsx` is the calendar of readings
+- `src/shared/types.ts`: the types both sides use
+
+## Conventions
+- Dates are ISO strings everywhere; only the client formats them.
+"""
+
+
+def seed_projects(paths: dict) -> None:
+    """One project with a code map (Atlas, which the sample notes are about), next to the folder of code
+    that is not a project yet."""
+    from aibrain.harness.projects import Projects
+    from aibrain.tools import Context, call
+    from aibrain.vault import Vault
+
+    atlas = paths["workspaces"] / "atlas"
+    for path, text in (("README.md", "# Atlas\n\nTurns long documents into study plans.\n"),
+                       ("package.json", '{"name": "atlas", "scripts": {"dev": "node src/server", "test": "vitest"}}\n'),
+                       ("src/server/plan.ts", "export function plan() {}\n"),
+                       ("src/client/Schedule.tsx", "export function Schedule() { return null; }\n"),
+                       ("src/shared/types.ts", "export type Reading = { day: string };\n")):
+        (atlas / path).parent.mkdir(parents=True, exist_ok=True)
+        (atlas / path).write_text(text, encoding="utf-8")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "Start Atlas")):  # a repository of its own
+        subprocess.run(["git", "-C", str(atlas), "-c", "user.name=Preview", "-c", "user.email=preview@example.com",
+                        *args], capture_output=True)
+    vault = Vault(paths["vault"])
+    projects = Projects(vault, paths["workspaces"], paths["config"] / "projects.yaml")
+    project = projects.add("Atlas", folder="atlas")
+    call(vault, "write_note", {"path": project.map_note, "title": "Atlas code map",
+                               "summary": "Where things are in the Atlas code.", "body": ATLAS_MAP},
+         Context(actor="agent:preview"))
+    projects.record_map(project.id, "")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=4321)
@@ -123,6 +169,7 @@ def main() -> int:
     threading.Thread(target=model.serve_forever, daemon=True).start()
     paths = server.prepare(f"http://127.0.0.1:{model.server_port}/v1", name="sumiq")
     seed(paths["vault"])
+    seed_projects(paths)
 
     for name in ("BRAIN_TOKEN", "BRAIN_HARNESS_TOKEN"):
         os.environ.pop(name, None)

@@ -13,7 +13,7 @@ What the scripted model does is decided by the last line of the user's message:
     !slow                 answer in small pieces over ten seconds
     !fail                 answer with an API error
     !markdown             answer with a table, a link and note links
-    !context              report what the model was given (tools, earlier messages, notes)
+    !context              report what the model was given (tools, earlier messages, the project)
     !attachments          report the files attached to the message, as the model got them
     anything else         "Echo from <model>: <text>"
 
@@ -28,6 +28,8 @@ unfiled, as when the librarian gives up. With "!append <note-name>" in the conve
 to that note.
 
 It is the gardener too: it takes the brackets off links that lead nowhere and fixes nothing else.
+
+And it maps projects: asked to map one, it lists the project's folder and writes a short code map note.
 """
 
 from __future__ import annotations
@@ -120,6 +122,17 @@ def librarian_reply(body: dict) -> dict:
             "usage": {"prompt_tokens": 900, "completion_tokens": 40, "total_tokens": 940}}
 
 
+def mapping_calls(task: str) -> list[tuple[str, dict]]:
+    """What the scripted model does when it is asked to map a project (see harness/projects.py)."""
+    path = re.search(r"path (projects/\S+?\.md)", task).group(1)
+    name = re.search(r'The project "(.+?)" is in', task).group(1)
+    body = ("A sample project, mapped by the scripted model.\n\n## Run, test, build\n- `npm test`\n\n"
+            "## Where things are\n- `README.md`: what the project is\n- `src/`: the code\n")
+    return [("fs_list", {"path": "."}),
+            ("write_note", {"path": path, "title": f"{name} code map", "summary": f"Where things are in {name}.",
+                            "body": body})]
+
+
 def gardener_reply(body: dict) -> dict:
     """The gardener's side of a run: it takes the brackets off every link that leads nowhere, and leaves
     everything else it is asked to fix."""
@@ -143,12 +156,15 @@ def context_report(body: dict, text: str) -> str:
     system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
     turns = sum(1 for m in body["messages"] if m["role"] == "user")
     tools = sorted(t["function"]["name"] for t in body.get("tools") or [])
+    project = re.search(r'working on the project "(.+?)"', system)
     return "\n".join([
         f"model: {body['model']}",
         f"turns: {turns}",
         f"read-only: {'yes' if 'read-only' in system else 'no'}",
         f"earlier-conversation: {'yes' if '[Earlier in this conversation' in text else 'no'}",
         f"access-note: {'yes' if 'access for this conversation changed' in text else 'no'}",
+        f"project: {project.group(1) if project else 'none'}",
+        f"code-map: {'yes' if 'Code map ([[' in system else 'no'}",
         f"tools: {', '.join(tools)}",
     ])
 
@@ -199,6 +215,8 @@ class ScriptedModel(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 1234, "completion_tokens": 56, "total_tokens": 1290}
         try:
             calls = [line.strip()[6:].strip() for line in text.splitlines() if line.strip().startswith("!tool ")]
+            if last["role"] == "user" and text.startswith("Map this project"):
+                calls = [f"{name} {json.dumps(args)}" for name, args in mapping_calls(text)]
             if last["role"] == "user" and calls:
                 tool_calls = []
                 for n, call in enumerate(calls):
@@ -269,9 +287,15 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     from aibrain.scaffold import init_vault
 
     shutil.rmtree(STATE, ignore_errors=True)
-    paths = {part: STATE / part for part in ("vault", "config", "harness", "workspace", "cli")}
-    for part in ("config", "harness", "workspace", "cli"):
+    paths = {part: STATE / part for part in ("vault", "config", "harness", "workspace", "workspaces", "cli")}
+    for part in ("config", "harness", "workspace", "workspaces", "cli"):
         paths[part].mkdir(parents=True)
+    # The folder projects live in, with one folder of code that is not a project yet.
+    shop = paths["workspaces"] / "sample-shop"
+    (shop / "src").mkdir(parents=True)
+    (shop / "README.md").write_text("# Sample shop\n\nA tiny shop, for the tests.\n", encoding="utf-8")
+    (shop / "src" / "cart.js").write_text("export const total = (items) => items.reduce((a, b) => a + b, 0);\n",
+                                          encoding="utf-8")
     init_vault(paths["vault"], name, git=bool(shutil.which("git")))
     (paths["workspace"] / "readme.txt").write_text("The test project.\n", encoding="utf-8")
 
@@ -285,7 +309,8 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
     settings = {"providers": providers, "agents": {"default": {"provider": "scripted", "model": "scripted-1"}},
                 # Leaving a conversation of two messages or more offers to save it; the Keeper recipe saves it.
                 "conversations": {"save": "ask", "min_turns": 2},
-                "gardener": {"every_hours": 0}}  # only when a test starts it
+                "gardener": {"every_hours": 0},  # only when a test starts it
+                "projects": {"root": str(paths["workspaces"])}}
     (paths["config"] / "config.yaml").write_text(json.dumps(settings, indent=2), encoding="utf-8")  # JSON is YAML
 
     recipes = paths["config"] / "recipes"
