@@ -230,6 +230,25 @@ The interface follows the system's light or dark setting.
 Switching models within a provider keeps the conversation. Switching providers passes the earlier
 messages to the new model as context.
 
+**Projects** (bottom left in the chat) are folders of code an agent works on. Add one from the window:
+a new empty repository, a folder that is already in the projects folder, or a clone of an `https://`
+repository. The projects folder is `./data/workspaces` with Docker (`/workspaces` inside), and
+`projects: {root: ...}` in the settings otherwise. Each project gets:
+
+- **Its own conversations.** Pick the project under "Agent for new chats", or press **New chat** in the
+  window. The agent can read, change and run things in that one folder and nowhere else; writes and
+  commands need your approval as with any recipe (`git status`, `diff`, `log`, `branch` and `show` don't).
+- **A place in the brain**, `projects/<name>`, for decisions and conventions.
+- **A code map.** **Map** has an agent read the project and write a note that says what it is, how to
+  run and test it, and where things are, one line per folder and key file. That run is a conversation
+  you can watch; it can read the project and write to the brain, and can't change the code. Every
+  conversation in the project starts with the map, so the agent goes to the right files instead of
+  searching the folder, and it is told to correct the map when it moves things. The window shows how
+  many commits were made since the map was written; **Refresh map** brings it up to date.
+
+**Remove** only takes the project off the list: the folder and the notes stay. Which folders are
+projects is kept in `projects.yaml` next to the settings, not in the brain.
+
 A recipe is a saved setup: instructions, model, which tools (files/shell/web), which project folders.
 File tools can't leave the recipe's folders or read secrets. Writes and shell commands need your
 approval, except commands you put on the recipe's allowlist. Shell commands run as your user, so

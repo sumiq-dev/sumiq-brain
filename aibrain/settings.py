@@ -72,6 +72,11 @@ agents:
 # It calls a model only when the vault's check finds something. Model: agents.gardener above.
 # gardener:
 #   every_hours: 24    # 0: only when you start it (Gardener in the Brain view, or `brain garden`)
+
+# Projects (Projects in the chat's sidebar) are folders of code inside one folder. In Docker that is
+# /workspaces (./data/workspaces on your machine). Running without Docker, point it at your repositories.
+# projects:
+#   root: ~/repos
 """
 
 
