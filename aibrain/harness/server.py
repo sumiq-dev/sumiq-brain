@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -228,6 +229,36 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     def undo_filing(tid: str):
         return filing_call(runtime.undo_filing, tid)
 
+    # The gardener: what its runs found and changed, starting one, taking one back (see gardener.py).
+    @app.get("/api/gardener", dependencies=api)
+    def gardener():
+        reports = runtime.gardener.reports()
+        for report in reports[:5]:  # the list of changes is read from the vault's history: recent runs only
+            report["changes"] = runtime.gardener.changes(report["run"]) if report["changed"] else []
+        return {"running": runtime.gardener.running, "every_hours": runtime.gardener_hours, "reports": reports}
+
+    @app.post("/api/gardener/run", dependencies=api)
+    def gardener_run():
+        if runtime.gardener.running:
+            raise HTTPException(409, "the gardener is already running")
+
+        def run():
+            try:
+                runtime.gardener.run_once()
+            except RuntimeError:
+                pass  # another run got there first
+
+        threading.Thread(target=run, daemon=True, name="gardener-run").start()
+        return {"running": True}
+
+    @app.get("/api/gardener/{run}/diff", dependencies=api)
+    def gardener_diff(run: str, path: str):
+        return {"diff": filing_call(runtime.gardener.diff, run, path)}
+
+    @app.post("/api/gardener/{run}/undo", dependencies=api)
+    def gardener_undo(run: str):
+        return filing_call(runtime.gardener.undo, run)
+
     @app.patch("/api/threads/{tid}", dependencies=api)
     def update_thread(tid: str, body: dict):
         try:
@@ -356,6 +387,7 @@ def serve(runtime: Runtime, host: str = "127.0.0.1", port: int = 8780) -> None:
                          "(in Docker: in .env, or start with ./docker/up.sh to load it from KeePassXC)")
     web = default_web_dir()
     runtime.start_autosave()
+    runtime.gardener.start_schedule(runtime.gardener_hours)
     print(f"harness{' and web UI' if web else ''} on http://{host}:{port}", file=sys.stderr, flush=True)
     uvicorn.run(create_app(runtime, token, web), host=host, port=port, log_level="warning",
                 server_header=False)

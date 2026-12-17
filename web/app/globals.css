@@ -267,7 +267,7 @@ select option, select optgroup { background: var(--surface); color: var(--ink); 
 .filing-gone { font-size: 13px; color: var(--ink-3); text-decoration: line-through; overflow-wrap: anywhere; }
 .filing-count { flex: none; margin-left: auto; border: 0; background: none; padding: 2px 6px; border-radius: 6px; font: 400 12px/1.5 var(--font-readout); color: var(--ink-3); white-space: nowrap; }
 .filing-count:hover, .filing-count[aria-expanded="true"] { background: var(--fill-active); color: var(--ink); }
-.filing-note { margin: 2px 0 0 66px; font-size: 12.5px; color: var(--ink-3); }
+.filing-note { margin: 2px 0 0 66px; font-size: 12.5px; color: var(--ink-3); overflow-wrap: anywhere; }
 .filing-diff { margin: 6px 0 2px; padding: 8px 10px; max-height: 220px; overflow: auto; background: var(--paper-2); border: 1px solid var(--hairline); border-radius: 8px; font: 400 12px/1.5 var(--font-readout); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }
 .filing-diff .add { color: var(--moss); }
 .filing-diff .del { color: var(--shu); }
@@ -697,6 +697,27 @@ button.menu-item:hover { background: var(--fill-hover); }
 .modal > p { margin: 0 0 8px; }
 .muted { color: var(--ink-3); font-size: 14px; }
 .modal > p.muted { color: var(--ink-2); }
+/* the gardener's window */
+.gardener-run { display: flex; align-items: center; gap: 12px; margin: 14px 0 6px; }
+.gardener-section { border-top: 1px solid var(--hairline); margin-top: 16px; padding-top: 14px; }
+.gardener-section h3 { margin: 16px 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.gardener-section .filing-list, .gardener-section .filing-actions { padding-left: 0; padding-right: 0; }
+.gardener-section > p.muted { margin: 0 0 8px; }
+.gardener-outcome { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; }
+.gardener-outcome::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--moss); flex: none; }
+.gardener-outcome.partly::before { background: #c08a2e; }
+.gardener-outcome.failed::before { background: var(--shu); }
+.gardener-outcome.undone::before { background: var(--ink-4); }
+.gardener-detail { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gardener-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; color: var(--ink-2); }
+.gardener-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.gardener-list .note-chip { white-space: normal; overflow-wrap: anywhere; font-size: 13px; padding: 1px 9px; }
+.gardener-list small { color: var(--ink-3); font-size: 12.5px; }
+.gardener-earlier { list-style: none; margin: 0; padding: 0; font-size: 13.5px; color: var(--ink-2); }
+.gardener-earlier li { display: grid; grid-template-columns: 11.5rem 1fr; gap: 12px; padding: 4px 0; }
+.gardener-earlier li span:first-child { color: var(--ink-3); }
+.filing-kind.moved { color: var(--ink-2); }
+
 /* Status lines. Only paragraphs: a tool card's "ok" state must not colour its whole text. */
 p.ok, p.err { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
 p.ok::before, p.err::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none; }

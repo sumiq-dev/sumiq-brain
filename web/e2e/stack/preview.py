@@ -70,7 +70,10 @@ NOTES = [
     ("areas/finances.md", "Finances", "Runway, yearly costs and what each product has to earn.",
      "Inputs for [[atlas-pricing]] and [[pricing-principles]]."),
     ("areas/health.md", "Health", "Sleep, training and the rule about no screens after eleven.", "Reviewed in [[weekly-review-habit]]."),
-    ("areas/learning.md", "Learning", "What to study this quarter and how.", "Practised with [[spaced-repetition]]."),
+    ("areas/learning.md", "Learning", "What to study this quarter and how.",
+     "Practised with [[spaced-repetition]]. Books are on the [[reading-list]]."),  # a link that leads nowhere
+    ("areas/pricing-principles-draft.md", "Pricing principles", "An older take on how to price.",  # a second note
+     "Superseded by the note in topics, see [[atlas-pricing]]."),                                  # with this title
     ("journal/2026-11-18-pricing-call.md", "Pricing call", "Call with Jonas: one yearly plan for Atlas.",
      "With [[jonas-weber]] and [[noor-adeyemi]]. Outcome in [[atlas-pricing]]."),
     ("journal/2026-11-25-user-tests.md", "User tests", "Three students tried the Atlas onboarding.",

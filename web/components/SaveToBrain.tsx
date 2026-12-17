@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, FilingChange, Saved, Undone } from "@/lib/api";
 import { usePopover } from "./Controls";
+import { ChangeRow } from "./Changes";
 import { NoteChip } from "./Notes";
 
 /** What the top bar says about a saved conversation. */
@@ -11,67 +12,6 @@ export function savedLabel(saved: Saved): string {
   if (saved.status === "waiting") return saved.undone ? "Saved, filing undone" : "Saved, not filed yet";
   const notes = saved.notes.length;
   return `In the brain · ${notes} ${notes === 1 ? "note" : "notes"}`;
-}
-
-const CHANGE_LABELS = { created: "New", updated: "Updated", removed: "Removed" };
-
-/** One note the librarian touched, with what it changed in it on request. */
-function ChangeRow({
-  threadId,
-  change,
-  onFail,
-}: {
-  threadId: string;
-  change: FilingChange;
-  onFail: (e: unknown) => void;
-}) {
-  const [diff, setDiff] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const toggle = () => {
-    setOpen(!open);
-    if (diff === null) {
-      api
-        .filingDiff(threadId, change.path)
-        .then((d) => setDiff(d.diff))
-        .catch(onFail);
-    }
-  };
-  return (
-    <li className="filing-row">
-      <div className="filing-head">
-        <span className={`filing-kind ${change.change}`}>{CHANGE_LABELS[change.change]}</span>
-        {change.change === "removed" ? (
-          <span className="filing-gone">{change.title}</span>
-        ) : (
-          <NoteChip target={change.path}>{change.title}</NoteChip>
-        )}
-        <button
-          className="filing-count"
-          onClick={toggle}
-          aria-expanded={open}
-          aria-label={`+${change.added} −${change.removed}, what changed in ${change.title}`}
-          title="Show what changed"
-        >
-          +{change.added} −{change.removed}
-        </button>
-      </div>
-      {change.changed_since && <p className="filing-note">Changed again since. Undo leaves it as it is.</p>}
-      {open && diff !== null && (
-        <pre className="filing-diff">
-          {diff.split("\n").map((line, n) => (
-            <span
-              key={n}
-              className={
-                line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""
-              }
-            >
-              {line + "\n"}
-            </span>
-          ))}
-        </pre>
-      )}
-    </li>
-  );
 }
 
 /**
@@ -245,7 +185,12 @@ export function SaveToBrain({
               <div className="panel-title">What the librarian changed</div>
               <ul className="filing-list">
                 {changes.map((c) => (
-                  <ChangeRow key={c.path} threadId={threadId} change={c} onFail={onFail} />
+                  <ChangeRow
+                    key={c.path}
+                    change={c}
+                    loadDiff={() => api.filingDiff(threadId, c.path).then((d) => d.diff)}
+                    onFail={onFail}
+                  />
                 ))}
               </ul>
               <div className="filing-actions">
