@@ -135,7 +135,8 @@ brain recipe-example > ~/.config/ai-brain/recipes/coder.yaml  # create a recipe
 In the web UI, the controls under the message box change the current conversation:
 - **Model:** any configured provider and model. Providers you can't use right now are greyed out with the reason.
 - **Thinking:** the model's effort level.
-- **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders.
+- **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders. Under *Ask before changes*, approval prompts also offer per-conversation shortcuts (allow file edits or a specific command prefix for that chat) without switching to full auto.
+- **Live terminal & repository changes:** `run_command` streams output live while running and stops immediately on **Stop** (both locally and on connected machines). Project chats show a **Changes** popover in the top bar with per-file git diffs and one-click per-file or full revert.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
 other models (Antigravity, local ones through Ollama, any OpenAI-compatible server) search through a private

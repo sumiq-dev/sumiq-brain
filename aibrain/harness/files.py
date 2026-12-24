@@ -15,10 +15,14 @@ import os
 import platform
 import re
 import shutil
+import signal
 import string
 import subprocess
+import threading
+import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
+from typing import Callable
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", "out", "target", ".next", ".cache", ".idea", ".vscode", "coverage"}
@@ -39,17 +43,24 @@ def clip(text: str, limit: int = MAX_RESULT_CHARS) -> str:
     return f"{text[:half]}\n\n… [{len(text) - limit} characters omitted] …\n\n{text[-half:]}"
 
 
-def _git(folder: Path, *args: str, timeout: float = 15.0) -> str | None:
-    """Output of a git command in `folder`, or None when it isn't a repository (or git fails). A folder
-    that merely lies inside some other repository is not one: git would answer for the outer one."""
+def _git_raw(folder: Path, *args: str, timeout: float = 15.0) -> tuple[int, str] | None:
+    """Run git in `folder` returning (returncode, raw_stdout) without stripping leading spaces."""
     if args[0] != "init" and not (folder / ".git").exists():
         return None
     try:
         done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, timeout=timeout,
+                              errors="replace",
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return done.stdout.strip() if done.returncode == 0 else None
+    return done.returncode, done.stdout
+
+
+def _git(folder: Path, *args: str, timeout: float = 15.0) -> str | None:
+    """Output of a git command in `folder`, or None when it isn't a repository (or git fails). A folder
+    that merely lies inside some other repository is not one: git would answer for the outer one."""
+    res = _git_raw(folder, *args, timeout=timeout)
+    return res[1].strip() if res is not None and res[0] == 0 else None
 
 
 def project_files(folder: Path, limit: int = 20_000) -> list[str]:
@@ -126,12 +137,18 @@ class LocalFiles:
     def __init__(self, only: list[Path] | None = None):
         self.only = [Path(p).expanduser().resolve() for p in only or []]
 
-    def call(self, op: str, args: dict | None = None):
+    def call(self, op: str, args: dict | None = None, *,
+             on_output: Callable[[str], None] | None = None,
+             cancel: threading.Event | None = None):
         handler = getattr(self, f"op_{op}", None)
         if handler is None:
             raise FilesError(f"unknown operation '{op}'")
+        kw = dict(args or {})
+        if op == "run":
+            kw["_on_output"] = on_output
+            kw["_cancel"] = cancel
         try:
-            return handler(**(args or {}))
+            return handler(**kw)
         except TypeError as e:
             raise FilesError(f"bad arguments for '{op}': {e}")
         except OSError as e:
@@ -269,7 +286,9 @@ class LocalFiles:
     def op_run_preview(self, roots: list[str], command: str, cwd: str = ".") -> str:
         return f"Run in {self._path(roots, cwd)}:\n$ {command}"
 
-    def op_run(self, roots: list[str], command: str, cwd: str = ".", timeout: int = 120) -> str:
+    def op_run(self, roots: list[str], command: str, cwd: str = ".", timeout: int = 120,
+               _on_output: Callable[[str], None] | None = None,
+               _cancel: threading.Event | None = None) -> str:
         where = self._path(roots, cwd)
         if not where.is_dir():
             raise FilesError(f"{where} is not a folder")
@@ -278,14 +297,111 @@ class LocalFiles:
         env["GIT_TERMINAL_PROMPT"] = "0"  # git fails instead of waiting for a password nobody can type
         bash = shutil.which("bash")
         shell = [bash, "-c", command] if bash else ["cmd", "/c", command] if os.name == "nt" else ["sh", "-c", command]
-        try:
-            proc = subprocess.run(shell, cwd=where, env=env, capture_output=True, text=True, timeout=timeout,
-                                  stdin=subprocess.DEVNULL, errors="replace")
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or "") + (e.stderr or "") if isinstance(e.stdout, str) else ""
-            return f"timed out after {timeout}s\n{clip(out, 10_000)}"
-        out = proc.stdout + (("\n[stderr]\n" + proc.stderr) if proc.stderr.strip() else "")
-        return f"exit code {proc.returncode}\n{clip(out.strip(), 20_000)}"
+
+        popen_kw: dict = dict(cwd=where, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, stdin=subprocess.DEVNULL, errors="replace")
+        if os.name != "nt":
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(shell, **popen_kw)
+
+        out_parts: list[str] = []
+        err_parts: list[str] = []
+        out_chars = [0]
+        live_lock = threading.Lock()
+        live_buf: list[str] = []
+        last_flush = [time.monotonic()]
+        max_keep = 200_000
+
+        def flush_live(force: bool = False) -> None:
+            if _on_output is None:
+                return
+            chunk = ""
+            with live_lock:
+                now = time.monotonic()
+                if live_buf and (force or now - last_flush[0] >= 0.15 or sum(len(x) for x in live_buf) >= 2048):
+                    chunk = "".join(live_buf)
+                    live_buf.clear()
+                    last_flush[0] = now
+            if chunk:
+                try:
+                    _on_output(chunk)
+                except Exception:
+                    pass
+
+        def reader(pipe, bucket: list[str]) -> None:
+            try:
+                while True:
+                    chunk = pipe.read(4096)
+                    if not chunk:
+                        break
+                    with live_lock:
+                        if out_chars[0] < max_keep:
+                            bucket.append(chunk[:max_keep - out_chars[0]])
+                            out_chars[0] += len(chunk)
+                        if _on_output is not None:
+                            live_buf.append(chunk)
+                    flush_live(force=False)
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        t_out = threading.Thread(target=reader, args=(proc.stdout, out_parts), daemon=True)
+        t_err = threading.Thread(target=reader, args=(proc.stderr, err_parts), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        def terminate_proc() -> None:
+            try:
+                if os.name != "nt":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    pass
+
+        deadline = time.monotonic() + timeout
+        cancelled = False
+        timed_out = False
+        while proc.poll() is None:
+            flush_live(force=False)
+            if _cancel is not None and _cancel.is_set():
+                cancelled = True
+                terminate_proc()
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                terminate_proc()
+                break
+            time.sleep(0.05)
+
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        flush_live(force=True)
+
+        stdout = "".join(out_parts)
+        stderr = "".join(err_parts)
+        combined = stdout + (("\n[stderr]\n" + stderr) if stderr.strip() else "")
+        if cancelled:
+            return f"cancelled\n{clip(combined.strip(), 20_000)}"
+        if timed_out:
+            return f"timed out after {timeout}s\n{clip(combined.strip(), 10_000)}"
+        return f"exit code {proc.returncode}\n{clip(combined.strip(), 20_000)}"
 
     # ------------------------------------------------- projects: look, don't touch
 
@@ -345,3 +461,125 @@ class LocalFiles:
         if not re.fullmatch(r"[0-9a-f]{7,64}", since or ""):
             return ""
         return _git(self._folder(folder), "diff", "--stat", f"{since}..HEAD") or ""
+
+    def op_repo_changes(self, folder: str) -> dict:
+        """Uncommitted changes in a git repository, with per-file line counts."""
+        where = self._folder(folder)
+        if not (where / ".git").exists():
+            return {"git": False, "branch": None, "files": []}
+        branch = _git(where, "branch", "--show-current") or None
+        raw = _git_raw(where, "status", "--porcelain=v1", "-uall")
+        if raw is None or raw[0] != 0:
+            return {"git": True, "branch": branch, "files": []}
+
+        stats: dict[str, list[int]] = {}
+        for diff_args in (("diff", "--numstat"), ("diff", "--cached", "--numstat")):
+            res = _git_raw(where, *diff_args)
+            if res is None or res[0] != 0:
+                continue
+            for line in res[1].splitlines():
+                parts = line.split("\t")
+                if len(parts) < 3:
+                    continue
+                add_s, rem_s, rel = parts[0], parts[1], parts[-1]
+                cur = stats.setdefault(rel, [0, 0])
+                if add_s.isdigit():
+                    cur[0] += int(add_s)
+                if rem_s.isdigit():
+                    cur[1] += int(rem_s)
+
+        files: list[dict] = []
+        for line in raw[1].splitlines():
+            if len(line) < 4:
+                continue
+            xy = line[:2]
+            path = line[3:]
+            if " -> " in path:
+                path = path.split(" -> ", 1)[1]
+            if path.startswith('"') and path.endswith('"'):
+                path = path[1:-1]
+            if xy == "??":
+                status, staged = "untracked", False
+            elif "D" in xy:
+                status, staged = "deleted", xy[0] == "D"
+            elif "A" in xy:
+                status, staged = "added", xy[0] == "A"
+            elif "R" in xy:
+                status, staged = "renamed", xy[0] == "R"
+            else:
+                status, staged = "modified", xy[0] not in (" ", "?")
+            added, removed = stats.get(path, [0, 0])
+            if status == "untracked" and added == 0:
+                p = where / path
+                try:
+                    if p.is_file() and p.stat().st_size <= 500_000 and not SECRET_FILE_RE.match(p.name):
+                        data = p.read_bytes()
+                        if b"\x00" not in data[:4096]:
+                            added = len(data.decode("utf-8", errors="replace").splitlines())
+                except OSError:
+                    pass
+            files.append({"path": path, "status": status, "staged": staged, "added": added, "removed": removed})
+            if len(files) >= 200:
+                break
+        return {"git": True, "branch": branch, "files": files}
+
+    def op_repo_diff(self, folder: str, path: str) -> str:
+        """Unified diff for one uncommitted file in a git repository."""
+        where = self._folder(folder)
+        if not (where / ".git").exists():
+            raise FilesError("this folder is not a git repository")
+        target = self._path([str(where)], path)
+        rel = target.relative_to(where).as_posix()
+        tracked = _git(where, "ls-files", "--error-unmatch", "--", rel) is not None
+        has_head = _git(where, "rev-parse", "--verify", "HEAD") is not None
+        if tracked:
+            res = _git_raw(where, "diff", "HEAD", "--", rel) if has_head else _git_raw(where, "diff", "--cached", "--", rel)
+            diff = res[1] if res is not None and res[0] == 0 else ""
+            if not diff and not has_head:
+                res2 = _git_raw(where, "diff", "--", rel)
+                diff = res2[1] if res2 is not None and res2[0] == 0 else ""
+            return clip(diff or "(no diff)", MAX_RESULT_CHARS)
+        if not target.is_file():
+            return "(file removed)"
+        data = target.read_bytes()[:500_000]
+        if b"\x00" in data[:4096]:
+            return f"Binary file {rel} ({target.stat().st_size} bytes)"
+        lines = data.decode("utf-8", errors="replace").splitlines(True)
+        diff = "".join(difflib.unified_diff([], lines, "/dev/null", f"b/{rel}", n=3))
+        return clip(diff or "(empty new file)", MAX_RESULT_CHARS)
+
+    def op_repo_revert(self, folder: str, path: str | None = None) -> dict:
+        """Revert one uncommitted file (or all uncommitted files when path is None) back to HEAD."""
+        where = self._folder(folder)
+        if not (where / ".git").exists():
+            raise FilesError("this folder is not a git repository")
+        has_head = _git(where, "rev-parse", "--verify", "HEAD") is not None
+
+        def revert_one(raw_path: str) -> str:
+            target = self._path([str(where)], raw_path)
+            rel = target.relative_to(where).as_posix()
+            in_head = has_head and _git(where, "cat-file", "-e", f"HEAD:{rel}") is not None
+            if in_head:
+                _git_raw(where, "reset", "-q", "HEAD", "--", rel)
+                res = _git_raw(where, "checkout", "HEAD", "--", rel)
+                if res is None or res[0] != 0:
+                    raise FilesError(f"could not revert {rel}")
+            else:
+                _git_raw(where, "rm", "-f", "--cached", "--ignore-unmatch", "--", rel)
+                if target.is_file() or target.is_symlink():
+                    target.unlink()
+                    parent = target.parent
+                    while parent != where and parent.is_dir() and not any(parent.iterdir()):
+                        parent.rmdir()
+                        parent = parent.parent
+            return rel
+
+        if path is not None:
+            return {"reverted": [revert_one(path)], "skipped": []}
+        reverted, skipped = [], []
+        for item in self.op_repo_changes(folder)["files"]:
+            try:
+                reverted.append(revert_one(item["path"]))
+            except FilesError:
+                skipped.append(item["path"])
+        return {"reverted": reverted, "skipped": skipped}

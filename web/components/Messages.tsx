@@ -39,6 +39,8 @@ export function ToolCard({ call, result, running }: { call: Item; result?: Item;
   const [open, setOpen] = useState(false);
   const label = TOOL_LABELS[call.name || ""] || call.name;
   const state = result ? (result.is_error ? "error" : "ok") : running ? "running" : "unknown";
+  const output = result?.output ?? call.live_output;
+  const streaming = state === "running" && !!call.live_output;
   return (
     <div className={`tool-card ${state}`}>
       <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -47,37 +49,59 @@ export function ToolCard({ call, result, running }: { call: Item; result?: Item;
         <span className="tool-arg">{argSummary(call.args)}</span>
         <span className="tool-toggle">{open ? "▾" : "▸"}</span>
       </button>
+      {!open && streaming && (
+        <div className="tool-body tool-live">
+          <pre className="tool-pre output">{call.live_output}</pre>
+        </div>
+      )}
       {open && (
         <div className="tool-body">
           {call.args && Object.keys(call.args).length > 0 && (
             <pre className="tool-pre">{JSON.stringify(call.args, null, 2)}</pre>
           )}
-          {result?.output && <pre className="tool-pre output">{result.output}</pre>}
+          {output && <pre className="tool-pre output">{output}</pre>}
         </div>
       )}
     </div>
   );
 }
 
-export function ApprovalCard({ item, onDecide }: { item: Item; onDecide: (approved: boolean) => void }) {
+export function ApprovalCard({
+  item,
+  onDecide,
+}: {
+  item: Item;
+  onDecide: (approved: boolean, remember?: boolean) => void;
+}) {
   const [busy, setBusy] = useState(false);
-  const decide = (approved: boolean) => {
+  const decide = (approved: boolean, remember = false) => {
     setBusy(true);
-    onDecide(approved);
+    onDecide(approved, remember);
   };
   return (
     <div className={`approval ${item.resolved ? (item.approved ? "approved" : "denied") : "pending"}`}>
       <div className="approval-title">
-        {item.resolved ? (item.approved ? "Approved" : "Denied") : "Approval needed"} ·{" "}
-        {TOOL_LABELS[item.tool || ""] || item.tool}
+        {item.resolved
+          ? item.approved
+            ? item.remember
+              ? "Approved (remembered)"
+              : "Approved"
+            : "Denied"
+          : "Approval needed"}{" "}
+        · {TOOL_LABELS[item.tool || ""] || item.tool}
       </div>
       <pre className="approval-reason">{item.reason}</pre>
       {!item.resolved && (
         <div className="approval-actions">
-          <button className="btn primary" disabled={busy} onClick={() => decide(true)}>
+          <button className="btn primary" disabled={busy} onClick={() => decide(true, false)}>
             Approve
           </button>
-          <button className="btn" disabled={busy} onClick={() => decide(false)}>
+          {item.suggestion && (
+            <button className="btn" disabled={busy} onClick={() => decide(true, true)}>
+              {item.suggestion.label}
+            </button>
+          )}
+          <button className="btn" disabled={busy} onClick={() => decide(false, false)}>
             Deny
           </button>
         </div>
@@ -123,7 +147,7 @@ export function Conversation({
 }: {
   items: Item[];
   running: boolean;
-  onDecide: (approvalId: string, approved: boolean) => void;
+  onDecide: (approvalId: string, approved: boolean, remember?: boolean) => void;
 }) {
   const results = new Map(items.filter((i) => i.kind === "tool_result" && i.id).map((i) => [i.id, i]));
   const sources = sourcesByAnswer(items, running);
@@ -148,7 +172,7 @@ export function Conversation({
           case "tool_call":
             return <ToolCard key={n} call={item} result={results.get(item.id)} running={running} />;
           case "approval":
-            return <ApprovalCard key={n} item={item} onDecide={(ok) => onDecide(item.approval_id!, ok)} />;
+            return <ApprovalCard key={n} item={item} onDecide={(ok, rem) => onDecide(item.approval_id!, ok, rem)} />;
           case "error":
             return (
               <div key={n} className="error-box">

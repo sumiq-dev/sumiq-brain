@@ -7,6 +7,7 @@ import html
 import ipaddress
 import json
 import re
+import shlex
 import socket
 import tempfile
 import threading
@@ -67,6 +68,41 @@ def _clip(text: str, limit: int = MAX_RESULT_CHARS) -> str:
 
 # ------------------------------------------------------------------------ approvals
 
+# Multi-word tools whose subcommand matters when suggesting a per-thread approval rule.
+_TWO_WORD_CMDS = {"git", "npm", "pnpm", "yarn", "npx", "bun", "cargo", "go", "pip", "uv", "poetry", "gh", "kubectl", "helm"}
+_THREE_WORD_CMDS = {("docker", "compose"), ("python", "-m"), ("python3", "-m")}
+
+
+def command_prefix(command: str) -> str | None:
+    """Suggest a safe allowlist prefix for a shell command (None if it uses shell metacharacters)."""
+    if not command or SHELL_META_RE.search(command):
+        return None
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    first = tokens[0]
+    base = Path(first).name.lower()
+    if len(tokens) >= 3 and (base, tokens[1]) in _THREE_WORD_CMDS and not tokens[2].startswith("-"):
+        return " ".join(tokens[:3])
+    if len(tokens) >= 2 and base in _TWO_WORD_CMDS and not tokens[1].startswith("-"):
+        return " ".join(tokens[:2])
+    return first
+
+
+def approval_suggestion(tool: str, args: dict) -> dict | None:
+    """Optional 'remember for this chat' rule offered alongside an approval request."""
+    if tool in ("fs_write", "fs_edit"):
+        return {"kind": "writes", "label": "Allow file edits in this chat"}
+    if tool == "run_command":
+        prefix = command_prefix(str(args.get("command") or ""))
+        if prefix:
+            return {"kind": "command", "prefix": prefix, "label": f"Always allow `{prefix}` in this chat"}
+    return None
+
+
 class ApprovalBroker:
     """Holds tool calls until the user approves or denies them (from the UI or the terminal)."""
 
@@ -75,14 +111,19 @@ class ApprovalBroker:
         self._lock = threading.Lock()
 
     def request(self, run_id: str, tool: str, args: dict, reason: str, emit: Emit,
-                cancel: threading.Event | None = None, timeout: float = 900) -> bool:
+                cancel: threading.Event | None = None, timeout: float = 900,
+                suggestion: dict | None = None) -> tuple[bool, bool]:
+        """Wait for approval. Returns (approved, remember)."""
         aid = uuid.uuid4().hex[:12]
         event = threading.Event()
         entry = {"id": aid, "run_id": run_id, "tool": tool, "args": args, "reason": reason,
-                 "event": event, "approved": False}
+                 "suggestion": suggestion, "event": event, "approved": False, "remember": False}
         with self._lock:
             self._pending[aid] = entry
-        emit({"type": "approval_request", "approval_id": aid, "tool": tool, "args": args, "reason": reason})
+        req = {"type": "approval_request", "approval_id": aid, "tool": tool, "args": args, "reason": reason}
+        if suggestion:
+            req["suggestion"] = suggestion
+        emit(req)
         waited = 0.0
         while not event.wait(0.5):
             waited += 0.5
@@ -90,15 +131,17 @@ class ApprovalBroker:
                 break
         with self._lock:
             self._pending.pop(aid, None)
-        emit({"type": "approval_resolved", "approval_id": aid, "approved": entry["approved"]})
-        return entry["approved"]
+        emit({"type": "approval_resolved", "approval_id": aid, "approved": entry["approved"],
+              "remember": entry["remember"]})
+        return entry["approved"], entry["remember"]
 
-    def resolve(self, approval_id: str, approved: bool) -> bool:
+    def resolve(self, approval_id: str, approved: bool, remember: bool = False) -> bool:
         with self._lock:
             entry = self._pending.get(approval_id)
         if entry is None:
             return False
         entry["approved"] = bool(approved)
+        entry["remember"] = bool(approved and remember)
         entry["event"].set()
         return True
 
@@ -115,7 +158,8 @@ class Toolbox:
                  run_id: str = "", cancel: threading.Event | None = None, searxng_url: str | None = None,
                  import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False,
                  attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None,
-                 files=None, blocked_paths: list[str] | None = None, local_only_paths: list[str] | None = None):
+                 files=None, blocked_paths: list[str] | None = None, local_only_paths: list[str] | None = None,
+                 thread_approvals: dict | None = None):
         self.vault = vault
         self.files = files or LocalFiles()  # where the recipe's folders are: here, or on a connected machine
         self.recipe = recipe
@@ -126,6 +170,8 @@ class Toolbox:
         self.searxng_url = searxng_url
         self.read_only = read_only        # no tool that changes anything (brain, files, shell)
         self.auto_approve = auto_approve  # "full auto": nothing waits for the user
+        self.thread_approvals = thread_approvals if thread_approvals is not None else {}
+        self._call_local = threading.local()
         # Files of a project on this machine can be added to the brain as sources; a connected machine's can't.
         local = recipe.workspaces if recipe.machine is None else []
         self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + local,
@@ -163,9 +209,20 @@ class Toolbox:
             if tool is None:
                 raise ToolError(f"tool '{name}' is not available to this agent")
             reason = tool.approval(args) if tool.approval and not self.auto_approve else None
-            if reason and not self.broker.request(self.run_id, name, args, reason, self.emit, self.cancel):
-                raise ToolError("the user denied this action")
-            raw = tool.handler(args)
+            if reason:
+                suggestion = approval_suggestion(name, args)
+                approved, remember = self.broker.request(
+                    self.run_id, name, args, reason, self.emit, self.cancel, suggestion=suggestion
+                )
+                if not approved:
+                    raise ToolError("the user denied this action")
+                if remember and suggestion:
+                    self._remember_approval(suggestion)
+            self._call_local.call_id = call_id
+            try:
+                raw = tool.handler(args)
+            finally:
+                self._call_local.call_id = None
             text, is_error, sources = _clip(raw), False, getattr(raw, "sources", None)
         except (ToolError, VaultError) as e:
             text, is_error = str(e), True
@@ -178,6 +235,18 @@ class Toolbox:
         self.emit(result)
         return text, is_error
 
+    def _remember_approval(self, suggestion: dict) -> None:
+        kind = suggestion.get("kind")
+        if kind == "writes":
+            self.thread_approvals["writes"] = True
+            self.emit({"type": "notice", "text": "Allowed file edits for this conversation."})
+        elif kind == "command" and suggestion.get("prefix"):
+            prefix = str(suggestion["prefix"])
+            cmds = self.thread_approvals.setdefault("commands", [])
+            if prefix not in cmds:
+                cmds.append(prefix)
+            self.emit({"type": "notice", "text": f"Allowed `{prefix}` commands for this conversation."})
+
     # ------------------------------------------------------------------- brain
 
     def _brain_handler(self, name: str) -> Callable[[dict], str]:
@@ -185,10 +254,13 @@ class Toolbox:
 
     # ------------------------------------------------------------------- files
 
-    def _files(self, op: str, **args):
+    def _files(self, op: str, *, on_output=None, cancel=None, **args):
         """One file or command operation in the recipe's folders, wherever they are (see files.py)."""
         try:
-            return self.files.call(op, {"roots": [str(w) for w in self.recipe.workspaces], **args})
+            payload = {"roots": [str(w) for w in self.recipe.workspaces], **args}
+            if on_output is not None or cancel is not None:
+                return self.files.call(op, payload, on_output=on_output, cancel=cancel)
+            return self.files.call(op, payload)
         except FilesError as e:
             raise ToolError(str(e))
 
@@ -208,7 +280,7 @@ class Toolbox:
                                glob=args.get("glob") or "*")
 
         def write_reason(args):
-            if not self.recipe.approve_writes:
+            if not self.recipe.approve_writes or self.thread_approvals.get("writes"):
                 return None
             return self._files("write_preview", path=args["path"], content=args.get("content", ""))
 
@@ -216,7 +288,7 @@ class Toolbox:
             return self._files("write", path=args["path"], content=args.get("content", ""))
 
         def edit_reason(args):
-            if not self.recipe.approve_writes:
+            if not self.recipe.approve_writes or self.thread_approvals.get("writes"):
                 return None
             return self._files("edit_preview", path=args["path"], find=args["find"], replace=args.get("replace", ""))
 
@@ -249,7 +321,8 @@ class Toolbox:
         if SHELL_META_RE.search(command):
             return False  # chained or redirected commands always need approval
         c = " ".join(command.split())
-        return any(c == a or c.startswith(a + " ") for a in self.recipe.shell_allow)
+        allowed = list(self.recipe.shell_allow) + list(self.thread_approvals.get("commands") or [])
+        return any(c == a or c.startswith(a + " ") for a in allowed)
 
     def _add_shell_tool(self) -> None:
         def reason(args):
@@ -258,8 +331,10 @@ class Toolbox:
             return self._files("run_preview", command=args.get("command", ""), cwd=args.get("cwd", "."))
 
         def run_command(args):
+            cid = getattr(self._call_local, "call_id", None)
+            on_out = (lambda chunk: self.emit({"type": "tool_output", "id": cid, "delta": chunk})) if cid else None
             return self._files("run", command=args["command"], cwd=args.get("cwd", "."),
-                               timeout=int(args.get("timeout") or 120))
+                               timeout=int(args.get("timeout") or 120), on_output=on_out, cancel=self.cancel)
 
         self.tools["run_command"] = Tool(
             "run_command",
