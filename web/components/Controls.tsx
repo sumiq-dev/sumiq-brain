@@ -41,6 +41,7 @@ export function usePopover(open: boolean, setOpen: (open: boolean) => void) {
 const KIND_TITLES: Record<string, string> = {
   claude_code: "Claude subscription",
   codex: "ChatGPT subscription",
+  antigravity: "Antigravity subscription",
   anthropic: "Claude API",
 };
 

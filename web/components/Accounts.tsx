@@ -23,37 +23,42 @@ function LoginFlow({ login, onUpdate }: { login: Login; onUpdate: (l: Login) => 
   }
   if (login.status === "done") return <p className="ok">{login.message}</p>;
 
-  return login.kind === "codex" || login.kind === "github" ? (
-    <ol className="steps">
-      <li>
-        Open {login.kind === "github" ? "GitHub" : "OpenAI"}&apos;s sign-in page:{" "}
-        <a href={login.url ?? "#"} target="_blank" rel="noopener noreferrer">
-          {login.url}
-        </a>
-      </li>
-      <li>
-        Enter this code there: <code className="user-code">{login.user_code}</code>{" "}
-        <button className="btn small" onClick={() => navigator.clipboard?.writeText(login.user_code ?? "")}>
-          Copy
-        </button>
-      </li>
-      <li className="muted">This window notices by itself when you&apos;re done.</li>
-    </ol>
-  ) : (
+  if (login.kind === "codex" || login.kind === "github") {
+    return (
+      <ol className="steps">
+        <li>
+          Open {login.kind === "github" ? "GitHub" : "OpenAI"}&apos;s sign-in page:{" "}
+          <a href={login.url ?? "#"} target="_blank" rel="noopener noreferrer">
+            {login.url}
+          </a>
+        </li>
+        <li>
+          Enter this code there: <code className="user-code">{login.user_code}</code>{" "}
+          <button className="btn small" onClick={() => navigator.clipboard?.writeText(login.user_code ?? "")}>
+            Copy
+          </button>
+        </li>
+        <li className="muted">This window notices by itself when you&apos;re done.</li>
+      </ol>
+    );
+  }
+
+  const vendor = login.kind === "antigravity" ? "Google" : "Anthropic";
+  return (
     <ol className="steps">
       <li>
         <a className="btn primary small" href={login.url ?? "#"} target="_blank" rel="noopener noreferrer">
-          Open Anthropic&apos;s sign-in page
+          Open {vendor}&apos;s sign-in page
         </a>
       </li>
       <li>
-        After signing in, Anthropic shows a code. Paste it here:
+        After signing in, {vendor} shows a code. Paste it here:
         <div className="code-row">
           <input
             value={code}
             onChange={(e) => setCode(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && code.trim() && submit()}
-            placeholder="Code from Anthropic"
+            placeholder={`Code from ${vendor}`}
             autoComplete="off"
             spellCheck={false}
           />
@@ -146,8 +151,8 @@ export function AccountsDialog({ onClose, onChanged }: { onClose: () => void; on
         </div>
         <p className="muted">
           Sign in with your own subscriptions, and with GitHub so agents can pull and push in your projects. Sign-in
-          happens on Anthropic&apos;s, OpenAI&apos;s and GitHub&apos;s own pages; this app never stores your
-          credentials.
+          happens on Anthropic&apos;s, OpenAI&apos;s, Google&apos;s and GitHub&apos;s own pages; this app never stores
+          your credentials.
         </p>
         {error && <p className="err">{error}</p>}
         {!accounts && <p className="muted">Checking…</p>}

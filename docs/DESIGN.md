@@ -332,12 +332,13 @@ Conversation transcripts fall under the same `local_only_paths` rules when they 
 Every agent role gets its model from the platform settings. An **engine** runs one agent task on one kind of provider. There are two families:
 
 - **API engines** (`anthropic`, `openai`). Our own tool-use loop calls the vendor API through the official SDK and runs brain tools in-process. `openai` also covers every OpenAI-compatible server, so open-weight models (Ollama, vLLM, llama.cpp, LM Studio) and routers like OpenRouter work through it.
-- **CLI engines** (`claude_code`, `codex`). The official, unmodified vendor CLI runs the agent loop, signed in with your own subscription, and reaches the brain through our MCP server (`brain serve --tools …`). Built-in shell/file tools are disabled (Claude Code) or sandboxed read-only in an empty folder (Codex). The only way into the vault is the brain tools.
+- **CLI engines** (`claude_code`, `codex`, `antigravity`). The official, unmodified vendor CLI runs the agent loop, signed in with your own subscription, and reaches the brain through our MCP server (`brain serve --tools …`). Built-in shell/file tools are disabled (Claude Code), sandboxed read-only in an empty folder (Codex), or denied via session permissions (Antigravity). The only way into the vault is the brain tools.
 
 | Kind | Billing | Notes |
 | --- | --- | --- |
 | `claude_code` | Claude Pro/Max subscription (or API key) | Sign in via `claude` /login or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` |
 | `codex` | ChatGPT Plus/Pro subscription (or API key) | Sign in via `codex login --device-auth` |
+| `antigravity` | Google / Antigravity subscription | Sign in via Accounts (or `agy login --no-browser`); Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator |
 | `anthropic` | API key | Prompt caching on tools + system; server-side refusal fallback on models that support it |
 | `openai` | API key, or none for local servers | Chat Completions with function tools |
 
@@ -417,6 +418,10 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
     - It reaches the toolbox through a stdio-to-HTTP bridge (`aibrain/harness/mcp_bridge.py`). Code mode stays on, because Codex calls MCP tools through it.
     - The model list and per-model thinking levels come from `codex debug models`.
     - Codex sends text per message rather than per token. Usage is reported as session totals, so per-turn usage is computed from the differences. The same applies to Claude Code.
+  - **Google Antigravity subscription (`agy` CLI):** one Antigravity conversation per thread (`agy --no-server --input-format stream-json --output-format stream-json`, resumed with `--conversation <id>`).
+    - Session-only permissions (`--settings`) deny `command(*)`, `write_file(*)`, `read_url(*)` and `execute_url(*)`, and allow only `mcp(harness/*)` plus Antigravity's MCP schema cache; workspace `.agents/mcp_config.json` points at the turn's HTTP MCP endpoint.
+    - The model list and per-model thinking levels come dynamically from `agy models` (grouped by base model + effort).
+    - Images are linked into `_attachments/` inside the session folder so `read_file` can inspect them.
 - **System prompt:** frozen per thread. It contains the brain map, the agent's capabilities, the recipe instructions and the date.
 - **Storage:** threads and items (user, assistant, tool_call, tool_result, usage) in SQLite (`~/.local/share/ai-brain/harness/harness.db`), outside the vault. A conversation enters the brain when the user saves it (§8.4).
 - **API:** threads, messages, an SSE event stream per run (replayable via `Last-Event-ID`), cancel, and approvals. It binds to 127.0.0.1 and requires `BRAIN_HARNESS_TOKEN` on any other address.

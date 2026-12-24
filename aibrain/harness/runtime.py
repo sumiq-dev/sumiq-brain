@@ -146,9 +146,10 @@ class Runtime:
         self.broker = ApprovalBroker()
         self.attachments = Attachments(workdir / "uploads")
         commands = {}
+        cli_accounts = {"claude_code": "claude", "codex": "codex", "antigravity": "antigravity"}
         for p in settings.providers.values():  # a configured CLI path also applies to signing in
-            if p.kind in ("claude_code", "codex") and p.options.get("command"):
-                commands["claude" if p.kind == "claude_code" else "codex"] = p.options["command"]
+            if p.kind in cli_accounts and p.options.get("command"):
+                commands[cli_accounts[p.kind]] = p.options["command"]
         github = settings.extras.get("github")
         if isinstance(github, dict) and github.get("command"):  # another GitHub CLI than the one on the PATH
             commands["github"] = str(github["command"])
@@ -498,7 +499,7 @@ class Runtime:
             state["caps"] = caps
             if state.get("provider", spec.provider.name) != spec.provider.name:
                 # Another provider can't continue the old one's session: hand it the conversation as text.
-                for key in ("messages", "session_id"):
+                for key in ("messages", "session_id", "codex_thread", "codex_usage", "agy_conversation", "agy_usage"):
                     state.pop(key, None)
                 earlier = transcript_text(self.store.items(thread["id"]))
                 if earlier:

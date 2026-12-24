@@ -1,10 +1,10 @@
-"""Sign in to the subscription CLIs (Claude Code, Codex) and to GitHub from the web UI.
+"""Sign in to the subscription CLIs (Claude Code, Codex, Antigravity) and to GitHub from the web UI.
 
 The CLIs run their own, unmodified sign-in flows; this module only starts them and shows the user
 what they print. Codex uses device sign-in (open OpenAI's page, enter a code there); nothing passes
-through this app. Claude shows Anthropic's sign-in page, and the code Anthropic displays afterwards
-is handed straight to the waiting CLI's input. It is never stored or logged. The CLIs keep their
-credentials in their own config folders, as they always do.
+through this app. Claude and Antigravity show the vendor's sign-in page, and the code displayed
+afterwards is handed straight to the waiting CLI's input. It is never stored or logged. The CLIs
+keep their credentials in their own config folders, as they always do.
 
 GitHub is what lets agents pull and push in a project. The GitHub CLI (`gh`) runs its device sign-in:
 the user enters a one-time code on github.com. Afterwards git is set up to use that sign-in for
@@ -25,7 +25,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 URL_RE = re.compile(r"https://\S+")
 DEVICE_CODE_RE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b")
 LOGIN_TIMEOUT = 15 * 60
@@ -34,6 +34,7 @@ STATUS_TTL = 20.0
 ACCOUNTS = {
     "claude": {"label": "Claude subscription", "binary": "claude", "provider_kind": "claude_code"},
     "codex": {"label": "ChatGPT subscription", "binary": "codex", "provider_kind": "codex"},
+    "antigravity": {"label": "Antigravity subscription", "binary": "agy", "provider_kind": "antigravity"},
     "github": {"label": "GitHub", "binary": "gh", "provider_kind": None},
 }
 GITHUB_ACCOUNT_RE = re.compile(r"Logged in to github\.com (?:account|as) (\S+)")
@@ -64,8 +65,8 @@ class Login:
     kind: str
     status: str = "starting"      # starting | waiting | verifying | done | failed | cancelled
     url: str | None = None        # the vendor's sign-in page
-    user_code: str | None = None  # Codex: code to enter on OpenAI's page
-    needs_code: bool = False      # Claude: paste Anthropic's code back here
+    user_code: str | None = None  # Codex / GitHub: code to enter on the vendor's page
+    needs_code: bool = False      # Claude / Antigravity: paste the vendor's code back here
     message: str = ""
     started: float = field(default_factory=time.monotonic)
     proc: subprocess.Popen | None = None
@@ -118,6 +119,12 @@ class Accounts:
                     if info["signed_in"]:
                         parts = [data.get("email"), data.get("orgName"), data.get("subscriptionType")]
                         info["detail"] = " · ".join(str(x) for x in parts if x)
+                elif kind == "antigravity":
+                    p = subprocess.run([cli, "login", "--status"], capture_output=True, text=True, timeout=20)
+                    text = ANSI_RE.sub("", p.stdout + p.stderr).strip().splitlines()
+                    info["signed_in"] = p.returncode == 0
+                    if info["signed_in"] and text:
+                        info["detail"] = text[-1].removeprefix("Signed in as ").rstrip(".")
                 else:
                     p = subprocess.run([cli, "login", "status"], capture_output=True, text=True, timeout=20)
                     text = ANSI_RE.sub("", p.stdout + p.stderr).strip().splitlines()
@@ -145,6 +152,7 @@ class Accounts:
             login = Login(uuid.uuid4().hex[:12], kind)
             self.logins[login.id] = login
         cmd = {"claude": [cli, "auth", "login", "--claudeai"], "codex": [cli, "login", "--device-auth"],
+               "antigravity": [cli, "login", "--no-browser"],
                # The token is kept in a file in the CLI's config folder: a container has no keyring.
                "github": [cli, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web",
                           "--insecure-storage"]}[kind]
@@ -162,7 +170,7 @@ class Accounts:
         fd, buffer = proc.stdout.fileno(), ""
 
         def flush(text: str) -> None:
-            line = ANSI_RE.sub("", text).strip()
+            line = ANSI_RE.sub("", text).replace("\r", "").strip()
             if line:
                 login.output.append(line)
                 self._parse(login, line)
@@ -198,7 +206,7 @@ class Accounts:
         else:
             login.status = "failed"
             hint = next((line for line in reversed(login.output)
-                         if "error" in line.lower() or "invalid" in line.lower()), "")
+                         if "error" in line.lower() or "invalid" in line.lower() or "failed" in line.lower()), "")
             login.message = hint or "Sign-in didn't complete. Start again if needed."
 
     @staticmethod
@@ -223,7 +231,8 @@ class Accounts:
         elif "invalid code" in line.lower():  # the CLI keeps waiting for another try
             login.message = line
             login.status = "waiting"
-        elif "paste code" in line.lower() or (login.url and login.status == "starting"):
+        elif ("paste code" in line.lower() or "paste the authorization code" in line.lower()
+              or (login.url and login.status == "starting")):
             login.needs_code = True
             login.status = "waiting"
 
@@ -237,11 +246,12 @@ class Accounts:
 
     def submit_code(self, login_id: str, code: str) -> Login:
         login = self.get(login_id)
-        if login.kind != "claude" or not login.needs_code or login.status != "waiting":
+        if login.kind not in ("claude", "antigravity") or not login.needs_code or login.status != "waiting":
             raise AccountError("this sign-in isn't waiting for a code")
         code = code.strip()
-        if not code or "\n" in code or len(code) > 512:
-            raise AccountError("paste the code exactly as Anthropic shows it")
+        if not code or "\n" in code or len(code) > 2048:
+            vendor = "Google" if login.kind == "antigravity" else "Anthropic"
+            raise AccountError(f"paste the code exactly as {vendor} shows it")
         assert login.proc and login.proc.stdin
         login.status, login.message = "verifying", ""
         login.proc.stdin.write(code + "\n")  # handed straight to the CLI; never stored
@@ -265,7 +275,7 @@ class Accounts:
         cli = self.cli(kind)
         if not cli:
             raise AccountError(f"the {ACCOUNTS[kind]['binary']} CLI is not installed")
-        cmd = {"claude": [cli, "auth", "logout"], "codex": [cli, "logout"],
+        cmd = {"claude": [cli, "auth", "logout"], "codex": [cli, "logout"], "antigravity": [cli, "logout"],
                "github": [cli, "auth", "logout", "--hostname", "github.com"]}[kind]
         subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         if kind == "github":

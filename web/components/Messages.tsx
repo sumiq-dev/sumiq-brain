@@ -32,6 +32,7 @@ const TOOL_LABELS: Record<string, string> = {
   web_search: "Search web",
   WebSearch: "Search web",
   WebFetch: "Fetch page",
+  search_web: "Search web",
 };
 
 export function ToolCard({ call, result, running }: { call: Item; result?: Item; running: boolean }) {

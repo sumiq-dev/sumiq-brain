@@ -47,24 +47,27 @@ Put the brain behind HTTPS (e.g. a reverse proxy) before exposing it to the inte
 
 ## Models: subscription, API or open-weight
 
-Agents get their model from `data/config/config.yaml`. Four provider kinds, mixable per agent:
+Agents get their model from `data/config/config.yaml`. Five provider kinds, mixable per agent:
 
 | Kind | What you pay with | How |
 | --- | --- | --- |
 | `claude_code` | Claude subscription (Pro/Max) | Official Claude Code CLI, signed in with your account |
 | `codex` | ChatGPT subscription (Plus/Pro) | Official Codex CLI, signed in with your account (its own shell tools are off; it uses the same approved tools as every agent) |
+| `antigravity` | Google / Antigravity subscription (Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator) | Official Antigravity CLI (`agy`), signed in with your Google account (built-in shell, file-write and URL tools are denied; it uses the same approved tools as every agent) |
 | `anthropic` | Anthropic API key | Direct API calls |
 | `openai` | OpenAI API key, or nothing for open-weight | OpenAI API or any compatible server: Ollama, vLLM, llama.cpp, LM Studio, OpenRouter |
 
 Sign in to a subscription once, in the web UI under **Accounts** (bottom left):
 - **Claude:** opens Anthropic's sign-in page; paste the code it shows back into the dialog.
 - **ChatGPT (Codex):** shows a one-time code; enter it on OpenAI's page, and the dialog notices when you're done.
+- **Antigravity:** opens Google's sign-in page; paste the authorization code (or callback URL) it shows back into the dialog.
 
 The CLIs keep the login in `./data/home`, and this app never stores credentials. The terminal still works too:
 
 ```bash
 docker compose exec -u brain brain claude                     # then /login
 docker compose exec -u brain brain codex login --device-auth
+docker compose exec -u brain brain agy login --no-browser     # Google sign-in
 ```
 
 For Claude without an interactive login, put a token from `claude setup-token` in `.env` as
@@ -134,7 +137,7 @@ In the web UI, the controls under the message box change the current conversatio
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
-other models (local ones through Ollama, any OpenAI-compatible server) search through a private
+other models (Antigravity, local ones through Ollama, any OpenAI-compatible server) search through a private
 [SearXNG](https://docs.searxng.org) that Docker Compose starts next to the brain: no account, no key,
 and only the brain can reach it. The Web toggle switches search and page reading on or off for the
 conversation. Without Docker, point `web.searxng_url` in the settings (or `BRAIN_SEARXNG_URL`) at a

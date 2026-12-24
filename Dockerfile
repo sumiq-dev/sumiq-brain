@@ -8,13 +8,16 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN NEXT_TELEMETRY_DISABLED=1 npm run build
 
-# --- Subscription CLIs (Claude Code, Codex), installed here so npm stays out of the runtime -
+# --- Subscription CLIs (Claude Code, Codex, Antigravity), installed here so npm/curl stay out of the runtime -
 FROM node:24-slim AS clis
 # Set WITH_CLIS=false for a smaller image without them.
 ARG WITH_CLIS=true
 RUN mkdir -p /opt/clis/bin \
  && if [ "$WITH_CLIS" = "true" ]; then \
-      npm install -g --prefix /opt/clis --omit=dev --no-audit --no-fund @anthropic-ai/claude-code @openai/codex; \
+      apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+      && rm -rf /var/lib/apt/lists/* \
+      && npm install -g --prefix /opt/clis --omit=dev --no-audit --no-fund @anthropic-ai/claude-code @openai/codex \
+      && curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /opt/clis/bin; \
     fi
 
 # --- Runtime ---------------------------------------------------------------------------

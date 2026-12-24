@@ -35,12 +35,13 @@ test.describe.configure({ mode: "serial" });
 
 const CLAUDE = "Claude subscription";
 const CHATGPT = "ChatGPT subscription";
+const ANTIGRAVITY = "Antigravity subscription";
 const SIGNED_OUT = "not signed in: open Accounts";
 
 test.beforeAll(async ({ baseURL }) => {
   // Start signed out, also when a failed run is tried again.
   const api = await playwrightRequest.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${TOKEN}` } });
-  for (const kind of ["claude", "codex", "github"])
+  for (const kind of ["claude", "codex", "antigravity", "github"])
     expect((await api.post(`/api/accounts/${kind}/logout`)).ok()).toBe(true);
   await api.dispose();
 });
@@ -53,7 +54,7 @@ async function closeAccounts(page: Page) {
 test("both subscriptions start signed out, and their models can't be chosen", async ({ page }) => {
   await open(page);
   await openModels(page);
-  for (const title of [CLAUDE, CHATGPT]) {
+  for (const title of [CLAUDE, CHATGPT, ANTIGRAVITY]) {
     await expect(blockedProvider(page, title)).toContainText(SIGNED_OUT);
     await expect(providerGroup(page, title)).toHaveCount(0);
   }
@@ -61,7 +62,7 @@ test("both subscriptions start signed out, and their models can't be chosen", as
 
   const dialog = await openAccounts(page);
   await expect(dialog).toContainText("this app never stores your credentials");
-  for (const label of ["Claude subscription", "ChatGPT subscription"]) {
+  for (const label of ["Claude subscription", "ChatGPT subscription", "Antigravity subscription"]) {
     await expect(account(dialog, label)).toContainText("Not signed in");
     await expect(account(dialog, label).getByRole("button", { name: "Sign in" })).toBeVisible();
   }
@@ -337,4 +338,58 @@ test("GitHub: sign in with a one-time code, so agents can pull and push", async 
   });
   await github.getByRole("button", { name: "Sign out" }).click();
   await expect(github).toContainText("Not signed in");
+});
+
+test("Antigravity: sign in on Google's page, pick Gemini Neon with thinking level, resume, and sign out", async ({
+  page,
+}) => {
+  await open(page);
+  const dialog = await openAccounts(page);
+  const agy = account(dialog, "Antigravity subscription");
+  await agy.getByRole("button", { name: "Sign in" }).click();
+
+  const link = agy.getByRole("link", { name: "Open Google's sign-in page" });
+  await expect(link).toHaveAttribute("href", "https://accounts.google.example/o/oauth2/auth?state=agy-e2e");
+  await expect(link).toHaveAttribute("target", "_blank");
+
+  const code = agy.getByPlaceholder("Code from Google");
+  await code.fill("good-google-code");
+  await code.press("Enter");
+  await expect(agy).toContainText("Signed in.");
+  await expect(agy).toContainText("Signed in · me@gmail.example (Google OAuth)");
+  await closeAccounts(page);
+
+  await openModels(page);
+  await expect(providerGroup(page, ANTIGRAVITY)).toHaveText([
+    "Default model",
+    "Gemini Neon",
+    "Gemini Helium",
+    "Gemini Hydrogen",
+    "Orchestrator (Neon)",
+  ]);
+  await closeModels(page);
+
+  await chooseModel(page, "antigravity-subscription::gemini-4-neon");
+  await openModels(page);
+  await expect(thinkingPicker(page).getByRole("menuitemradio")).toHaveText(["Default", "Low", "High", "Extra high"]);
+  await chooseThinking(page, "Extra high");
+
+  const first = `hello neon ${unique()}`;
+  await ask(page, first);
+  await expect(answers(page).last()).toContainText(
+    `Antigravity here (model gemini-4-neon-xhigh, new session): ${first}`,
+  );
+  await expect(usageLines(page).last()).toHaveText("gemini-4-neon-xhigh · 2.5k in / 35 out");
+
+  const second = `again ${unique()}`;
+  await ask(page, second);
+  await expect(answers(page).last()).toContainText(
+    `Antigravity here (model gemini-4-neon-xhigh, resumed session): ${second}`,
+  );
+  await expect(usageLines(page).last()).toHaveText("gemini-4-neon-xhigh · 2.5k in / 35 out");
+
+  const again = await openAccounts(page);
+  page.once("dialog", (confirm) => void confirm.accept());
+  await account(again, "Antigravity subscription").getByRole("button", { name: "Sign out" }).click();
+  await expect(account(again, "Antigravity subscription")).toContainText("Not signed in");
 });

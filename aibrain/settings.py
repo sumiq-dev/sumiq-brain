@@ -17,6 +17,7 @@ PROVIDER_KINDS = {
     "openai": "OpenAI API, or any OpenAI-compatible endpoint (Ollama, vLLM, llama.cpp, LM Studio, OpenRouter)",
     "claude_code": "Claude via your Claude subscription, through the official Claude Code CLI",
     "codex": "OpenAI models via your ChatGPT subscription, through the official Codex CLI",
+    "antigravity": "Gemini Neon, Carbon, Helium, Hydrogen and Orchestrator via your Google subscription, through the official Antigravity CLI",
 }
 
 TEMPLATE = """\
@@ -33,6 +34,11 @@ providers:
   # Sign in once inside the container: `codex login --device-auth`.
   chatgpt-subscription:
     kind: codex
+
+  # Google Antigravity subscription (Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator):
+  # runs the official Antigravity CLI (`agy`). Sign in under Accounts, or `agy login --no-browser`.
+  antigravity-subscription:
+    kind: antigravity
 
   # Claude API, billed per token.
   anthropic:

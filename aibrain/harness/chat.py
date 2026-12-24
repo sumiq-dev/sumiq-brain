@@ -17,7 +17,15 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..engines import DEFAULT_ANTHROPIC_MODEL, FALLBACK_BETA, FALLBACK_MODELS, EngineError
+from ..engines import (
+    DEFAULT_ANTHROPIC_MODEL,
+    FALLBACK_BETA,
+    FALLBACK_MODELS,
+    EngineError,
+    agy_model_args,
+    agy_settings,
+)
+from .options import agy_catalog
 from ..mcp_server import McpServer
 from ..settings import AgentSpec
 from ..tools import Context
@@ -617,4 +625,161 @@ class CodexChat(ChatEngine):
                 return
 
 
-CHAT_ENGINES = {"anthropic": AnthropicChat, "openai": OpenAIChat, "claude_code": ClaudeCodeChat, "codex": CodexChat}
+# ------------------------------------------- Google Antigravity subscription (agy CLI)
+
+class AntigravityChat(ChatEngine):
+    """Gemini Neon, Carbon, Helium, Hydrogen and Orchestrator via the unmodified Antigravity CLI
+    (`agy`) with your Google subscription. One conversation per thread (`--conversation`), resumed
+    each turn. Built-in shell, file-write and URL tools are denied via session settings; all brain,
+    file, shell and web tools go through the toolbox over the turn's HTTP MCP endpoint."""
+
+    def turn(self, state, system, user_text, images=()):
+        cli = self.spec.provider.options.get("command") or shutil.which("agy")
+        if not cli:
+            raise EngineError("'agy' CLI not found")
+        if subprocess.run([cli, "login", "--status"], capture_output=True, text=True, timeout=60).returncode != 0:
+            raise EngineError("Antigravity is not signed in: sign in under Accounts (bottom left), "
+                              "or run `agy login --no-browser`")
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        conv_id = state.get("agy_conversation")
+        mcp = RunMcpServer(self.toolbox)
+        agents_dir = self.workdir / ".agents"
+        agents_dir.mkdir(exist_ok=True)
+        settings_path = self.workdir / "_settings.json"
+        try:
+            (agents_dir / "mcp_config.json").write_text(json.dumps({
+                "mcpServers": {"harness": {"serverUrl": mcp.url, "headers": {"Authorization": f"Bearer {mcp.token}"},
+                                           "timeoutSeconds": 1200}},
+            }), encoding="utf-8")
+            settings_path.write_text(json.dumps(agy_settings(self.workdir, "harness")), encoding="utf-8")
+            _, slug_map = agy_catalog(cli) if self.spec.model else ([], {})
+            cmd = [cli, "--no-server", "--disable-slash-commands", "--settings", str(settings_path),
+                   "--input-format", "stream-json", "--output-format", "stream-json",
+                   *agy_model_args(self.spec.model, self.spec.effort, slug_map)]
+            if conv_id:
+                cmd += ["--conversation", conv_id]
+            body = self._with_images(user_text, images)
+            prompt = (body if conv_id else
+                      f"{system}\n\nUse only the MCP tools from the 'harness' server (not built-in shell, "
+                      "file-write or browser tools). For attached image files in _attachments/, you may use "
+                      f"read_file.\n\n---\n\n{body}")
+            proc = subprocess.Popen(cmd, cwd=self.workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
+            threading.Thread(target=self._stop_on_cancel, args=(proc,), daemon=True).start()
+            proc.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
+            proc.stdin.close()
+
+            usage: dict = {}
+            model = self.spec.model or ""
+            errors: list[str] = []
+            streamed: list[str] = []
+            final_text = ""
+            searches: list[str] = []
+            seen_search_calls: set[str] = set()
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                kind = event.get("event")
+                if kind == "init":
+                    if event.get("conversation_id"):
+                        state["agy_conversation"] = str(event["conversation_id"])
+                    init = event.get("init") or {}
+                    if init.get("model"):
+                        model = str(init["model"])
+                elif kind == "step_update":
+                    step = event.get("step_update") or {}
+                    stype = step.get("step_type")
+                    if stype == "agent_response" and step.get("text_delta"):
+                        delta = str(step["text_delta"])
+                        streamed.append(delta)
+                        self.emit({"type": "text", "delta": delta})
+                    elif stype == "tool" and step.get("tool_name") == "search_web":
+                        info = step.get("tool_info") or {}
+                        call_id = f"agy-search-{step.get('step_index', len(searches) + 1)}"
+                        if call_id not in seen_search_calls:
+                            seen_search_calls.add(call_id)
+                            searches.append(call_id)
+                            self.emit({"type": "tool_call", "id": call_id, "name": "search_web",
+                                       "args": info.get("parameters") or {}, "server": True})
+                        if step.get("state") in ("DONE", "ERROR"):
+                            err = info.get("error") or {}
+                            is_err = step.get("state") == "ERROR" or bool(err)
+                            out = str(err.get("message") if isinstance(err, dict) else err) if is_err \
+                                else str(info.get("output") or "")
+                            self.emit({"type": "tool_result", "id": call_id, "name": "", "is_error": is_err,
+                                       "output": out[:2000], "server": True})
+                elif kind == "result":
+                    res = event.get("result") or {}
+                    if res.get("conversation_id"):
+                        state["agy_conversation"] = str(res["conversation_id"])
+                    if res.get("response"):
+                        final_text = str(res["response"])
+                    usage = self._turn_usage(state, res.get("usage") or {}, resumed=bool(conv_id))
+                    if res.get("status") not in (None, "SUCCESS"):
+                        errors.append(str(res.get("error") or f"Antigravity ended with status {res.get('status')}"))
+            proc.wait()
+            stderr = proc.stderr.read()
+        finally:
+            mcp.close()
+        if self.cancel.is_set():
+            return TurnResult("cancelled", usage, model)
+        if final_text and not streamed:
+            streamed.append(final_text)
+            self.emit({"type": "text", "delta": final_text})
+        if searches and streamed:
+            links = cited_links("".join(streamed))
+            if links:
+                self.emit({"type": "tool_result", "id": searches[-1], "name": "", "is_error": False,
+                           "server": True, "output": "cited in the answer:\n" + _source_lines(links),
+                           "sources": links})
+        if not streamed and (errors or proc.returncode != 0):
+            if not conv_id:
+                state.pop("agy_conversation", None)
+            detail = errors[-1] if errors else stderr.strip()[-400:]
+            raise EngineError(f"Antigravity failed: {detail}")
+        if errors:
+            self.emit({"type": "error", "message": errors[-1]})
+            return TurnResult("error", usage, model)
+        return TurnResult("done", usage, model or "antigravity default")
+
+    @staticmethod
+    def _turn_usage(state: dict, totals: dict, resumed: bool) -> dict:
+        """Antigravity reports cumulative token totals for the conversation; take this turn's delta."""
+        keys = ("input_tokens", "cache_read_tokens", "output_tokens")
+        before = state.get("agy_usage", {}) if resumed else {}
+        delta = {k: max(0, int(totals.get(k) or 0) - int(before.get(k) or 0)) for k in keys}
+        state["agy_usage"] = {k: int(totals.get(k) or 0) for k in keys}
+        return {k: v for k, v in delta.items() if v}
+
+    def _with_images(self, user_text: str, images: list[dict]) -> str:
+        """Link attached images into the session folder so Antigravity can inspect them with read_file."""
+        if not images:
+            return user_text
+        folder = self.workdir / "_attachments"
+        folder.mkdir(exist_ok=True)
+        notes = []
+        for idx, img in enumerate(images, 1):
+            src = Path(img["path"])
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", src.name or f"image-{idx}")
+            dest = folder / f"{uuid.uuid4().hex[:8]}-{safe}"
+            try:
+                dest.symlink_to(src)
+            except OSError:
+                shutil.copy2(src, dest)
+            notes.append(f"[Attached image in workspace: _attachments/{dest.name}]")
+        return "\n".join(notes) + "\n\n" + user_text
+
+    def _stop_on_cancel(self, proc: subprocess.Popen) -> None:
+        while proc.poll() is None:
+            if self.cancel.wait(0.5):
+                try:
+                    os.killpg(proc.pid, 15)
+                except ProcessLookupError:
+                    pass
+                return
+
+
+CHAT_ENGINES = {"anthropic": AnthropicChat, "openai": OpenAIChat, "claude_code": ClaudeCodeChat,
+                "codex": CodexChat, "antigravity": AntigravityChat}

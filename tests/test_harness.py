@@ -695,3 +695,110 @@ def test_codex_in_model_picker(vault, tmp_path, monkeypatch):
     assert info["models"] == [{"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "efforts": ["low", "medium", "high", "xhigh", "max"]}]
     off = options.provider_info(Provider("chatgpt", "codex", {"command": "/bin/true"}), account={"signed_in": False})
     assert not off["available"] and "not signed in" in off["reason"]
+
+
+FAKE_AGY_CHAT = """#!{py}
+import json, os, sys, urllib.request
+from pathlib import Path
+args = sys.argv[1:]
+if args[:2] == ["login", "--status"]:
+    sys.exit(0 if os.path.exists({signed!r}) else 1)
+if args[:1] == ["models"]:
+    print("gemini-4-neon-high            Gemini Neon (High)")
+    print("gemini-4-neon-xhigh           Gemini Neon (XHigh)")
+    print("gemini-helium-high            Gemini Helium (High)")
+    sys.exit(0)
+settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+mcp = json.loads((Path.cwd() / ".agents" / "mcp_config.json").read_text())
+line = sys.stdin.readline()
+msg = json.loads(line)
+json.dump({{"argv": args, "settings": settings, "mcp": mcp, "prompt": msg["message"]["content"]}},
+          open({record!r}, "w"))
+srv = mcp["mcpServers"]["harness"]
+body = {{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {{"name": "read_index", "arguments": {{"path": "projects"}}}}}}
+req = urllib.request.Request(srv["serverUrl"], data=json.dumps(body).encode(), method="POST",
+                             headers={{"Content-Type": "application/json", **srv["headers"]}})
+with urllib.request.urlopen(req, timeout=30) as resp:
+    result = json.loads(resp.read())["result"]["content"][0]["text"]
+resumed = "--conversation" in args
+n = 2 if resumed else 1
+model = args[args.index("--model") + 1] if "--model" in args else "gemini-4-neon-high"
+def emit(e): print(json.dumps(e), flush=True)
+emit({{"event": "init", "conversation_id": "agy-conv-1", "init": {{"model": model}}}})
+emit({{"event": "step_update", "step_update": {{"step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool",
+      "tool_info": {{"parameters": {{"ServerName": "harness", "ToolName": "read_index"}}}}}}}})
+emit({{"event": "step_update", "step_update": {{"step_type": "agent_response", "text_delta": "Index: " + result.splitlines()[0]}}}})
+emit({{"event": "step_update", "step_update": {{"step_type": "agent_response", "text_delta": " | " + ("resumed" if resumed else "new")}}}})
+emit({{"event": "result", "result": {{"conversation_id": "agy-conv-1", "status": "SUCCESS",
+      "response": "Index: " + result.splitlines()[0] + " | " + ("resumed" if resumed else "new"),
+      "usage": {{"input_tokens": 70 * n, "cache_read_tokens": 30 * n, "output_tokens": 12 * n}}}}}})
+"""
+
+
+def fake_agy(tmp_path, signed_in=True):
+    signed = tmp_path / "agy.signed-in"
+    if signed_in:
+        signed.touch()
+    script = tmp_path / "agy"
+    script.write_text(FAKE_AGY_CHAT.format(py=sys.executable, signed=str(signed), record=str(tmp_path / "agy-record.json")))
+    script.chmod(0o755)
+    return str(script)
+
+
+def test_antigravity_chat_end_to_end(vault, tmp_path):
+    from aibrain.harness import options
+    options._agy_cache.clear()
+    rt = make_runtime(vault, tmp_path, {"kind": "antigravity", "command": fake_agy(tmp_path)})
+    tid = rt.new_thread("standard", {"model": "gemini-4-neon", "effort": "xhigh"})["id"]
+    events = finish(rt.start(tid, "hello"))
+    text = "".join(e["delta"] for e in events if e["type"] == "text")
+    assert text == "Index: [projects/index.md] | new"
+    assert [e["name"] for e in events if e["type"] == "tool_call"] == ["read_index"]
+    assert events[-1]["usage"] == {"input_tokens": 70, "cache_read_tokens": 30, "output_tokens": 12}
+    rec = json.loads((tmp_path / "agy-record.json").read_text())
+    assert "--model" in rec["argv"] and "gemini-4-neon-xhigh" in rec["argv"]
+    assert "command(*)" in rec["settings"]["permissions"]["deny"]
+    assert "mcp(harness/*)" in rec["settings"]["permissions"]["allow"]
+    assert rt.store.thread(tid)["state"]["agy_conversation"] == "agy-conv-1"
+
+    events = finish(rt.start(tid, "again"))
+    rec = json.loads((tmp_path / "agy-record.json").read_text())
+    assert "--conversation" in rec["argv"] and "agy-conv-1" in rec["argv"]
+    assert "".join(e["delta"] for e in events if e["type"] == "text").endswith("| resumed")
+    assert events[-1]["usage"] == {"input_tokens": 70, "cache_read_tokens": 30, "output_tokens": 12}  # per turn
+
+
+def test_antigravity_not_signed_in(vault, tmp_path):
+    rt = make_runtime(vault, tmp_path, {"kind": "antigravity", "command": fake_agy(tmp_path, signed_in=False)})
+    tid = rt.new_thread("standard")["id"]
+    events = finish(rt.start(tid, "hello"))
+    assert any(e["type"] == "error" and "not signed in" in e["message"] for e in events)
+
+
+def test_antigravity_in_model_picker(monkeypatch):
+    from aibrain.harness import options
+    from aibrain.settings import Provider
+    raw = (
+        "gemini-4-neon-high\tGemini Neon (High)\n"
+        "gemini-4-neon-xhigh\tGemini Neon (XHigh)\n"
+        "gemini-4-neon-low\tGemini Neon (Low)\n"
+        "gemini-helium-high            Gemini Helium (High)\n"
+        "gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n"
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+    )
+    monkeypatch.setattr(options.subprocess, "run",
+                        lambda *a, **k: type("P", (), {"stdout": raw, "returncode": 0})())
+    options._agy_cache.clear()
+    info = options.provider_info(Provider("antigravity-subscription", "antigravity", {"command": "/bin/true"}),
+                                 account={"signed_in": True})
+    assert info["chat"] and info["available"]
+    assert info["models"] == [
+        {"id": "gemini-4-neon", "label": "Gemini Neon", "efforts": ["low", "high", "xhigh"]},
+        {"id": "gemini-helium", "label": "Gemini Helium", "efforts": ["high"]},
+        {"id": "gemini-4-hydrogen", "label": "Gemini Hydrogen", "efforts": ["medium"]},
+        {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "efforts": []},
+    ]
+    off = options.provider_info(Provider("antigravity-subscription", "antigravity", {"command": "/bin/true"}),
+                                account={"signed_in": False})
+    assert not off["available"] and "not signed in" in off["reason"]

@@ -159,7 +159,7 @@ def test_missing_cli(tmp_path, monkeypatch):
     with pytest.raises(AccountError, match="not installed"):
         a.start_login("claude")
     with pytest.raises(AccountError):
-        a.status("gemini")
+        a.status("bogus")
 
 
 def test_accounts_api(vault, tmp_path):
@@ -185,7 +185,7 @@ def test_accounts_api(vault, tmp_path):
             break
         time.sleep(0.05)
     assert client.get("/api/providers").json()[0]["available"] is True
-    assert client.post("/api/accounts/gemini/login").status_code == 400
+    assert client.post("/api/accounts/bogus/login").status_code == 400
 
 
 def test_cancel_stops_helper_processes(tmp_path):
@@ -254,3 +254,43 @@ def test_github_sign_in_keeps_a_name_that_is_set(tmp_path, monkeypatch):
     wait_for(accounts.start_login("github"), {"done"})
     assert accounts.git_identity() == {"name": "Me Myself", "email": "me@example.com", "github": True}
     assert git_config(config, "url.https://github.com/.insteadOf") == ["git@github.com:", "ssh://git@github.com/"]
+
+
+FAKE_AGY = """#!{py}
+import os, sys
+marker = {marker!r}
+args = sys.argv[1:]
+if args[:2] == ["login", "--status"]:
+    if os.path.exists(marker):
+        print("Signed in as me@gmail.com (Google OAuth).")
+        sys.exit(0)
+    print("Not signed in.")
+    sys.exit(1)
+elif args[:2] == ["login", "--no-browser"]:
+    print("Open this URL in a browser to sign in with Google:")
+    print("  https://accounts.google.com/o/oauth2/auth?state=agy-test")
+    sys.stdout.write("Paste the authorization code (or full callback URL) and press Enter: "); sys.stdout.flush()
+    code = sys.stdin.readline().strip()
+    if code == "good-google-code":
+        open(marker, "w").close(); print("Signed in."); sys.exit(0)
+    print("Error: invalid authorization code", flush=True); sys.exit(1)
+elif args[:1] == ["logout"]:
+    os.path.exists(marker) and os.remove(marker)
+"""
+
+
+def test_antigravity_login_and_logout(tmp_path):
+    accounts = Accounts({"antigravity": fake(tmp_path, "agy", FAKE_AGY)})
+    assert accounts.status("antigravity") == {"kind": "antigravity", "label": "Antigravity subscription",
+                                              "installed": True, "signed_in": False, "detail": None}
+    login = accounts.start_login("antigravity")
+    wait_for(login, {"waiting"})
+    assert login.url == "https://accounts.google.com/o/oauth2/auth?state=agy-test" and login.needs_code
+
+    accounts.submit_code(login.id, "good-google-code")
+    wait_for(login, {"done"})
+    status = accounts.status("antigravity")
+    assert status["signed_in"] and status["detail"] == "me@gmail.com (Google OAuth)"
+
+    out = accounts.logout("antigravity")
+    assert not out["signed_in"] and out["detail"] is None

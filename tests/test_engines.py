@@ -48,7 +48,7 @@ def settings_for(provider: dict, agent: dict | None = None) -> Settings:
 
 def test_template_parses():
     s = Settings.parse(yaml.safe_load(TEMPLATE))
-    assert {p.kind for p in s.providers.values()} == {"claude_code", "codex", "anthropic", "openai"}
+    assert {p.kind for p in s.providers.values()} == {"claude_code", "codex", "antigravity", "anthropic", "openai"}
     spec = s.agent("navigator")
     assert spec.provider.name == "claude-subscription" and spec.model == "opus"
 
@@ -214,3 +214,57 @@ def test_codex_not_signed_in(vault, tmp_path):
     cli.chmod(0o755)
     with pytest.raises(EngineError, match="codex login --device-auth"):
         run_agent("navigator", "q", vault, settings_for({"kind": "codex", "command": str(cli)}))
+
+
+def test_antigravity_engine(vault, tmp_path):
+    events = "\n".join(json.dumps(e) for e in [
+        {"event": "init", "conversation_id": "c1", "init": {"model": "gemini-4-neon-xhigh"}},
+        {"event": "step_update", "step_update": {
+            "step_type": "tool", "state": "DONE", "tool_name": "call_mcp_tool",
+            "tool_info": {"parameters": {"ServerName": "brain", "ToolName": "read_index"}}}},
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "Neon "}},
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "answer."}},
+        {"event": "result", "result": {
+            "conversation_id": "c1", "status": "SUCCESS", "response": "Neon answer.",
+            "usage": {"input_tokens": 80, "output_tokens": 15, "cache_read_tokens": 40}}},
+    ])
+    models = ("gemini-4-neon-high            Gemini Neon (High)\n"
+              "gemini-4-neon-xhigh           Gemini Neon (XHigh)\n")
+    script = tmp_path / "agy"
+    script.write_text(f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:2] == ["login", "--status"]:
+    print("Signed in as me@gmail.com (Google OAuth)."); sys.exit(0)
+if args[:1] == ["models"]:
+    print({models!r}); sys.exit(0)
+settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+mcp = json.loads((Path.cwd() / ".agents" / "mcp_config.json").read_text())
+json.dump({{"argv": args, "stdin": sys.stdin.read(), "settings": settings, "mcp": mcp}},
+          open({str(tmp_path / 'agy-call.json')!r}, "w"))
+print({events!r})
+""")
+    script.chmod(0o755)
+    s = settings_for({"kind": "antigravity", "command": str(script)},
+                     {"model": "gemini-4-neon", "effort": "xhigh"})
+    result = run_agent("navigator", "Question?", vault, s)
+    assert result.text == "Neon answer." and result.status == "done" and result.model == "gemini-4-neon-xhigh"
+    assert result.tool_calls == ["read_index"]
+    assert result.usage == {"input_tokens": 80, "cache_read_tokens": 40, "output_tokens": 15}
+    call = json.loads((tmp_path / "agy-call.json").read_text())
+    assert "--model" in call["argv"] and "gemini-4-neon-xhigh" in call["argv"]
+    assert "command(*)" in call["settings"]["permissions"]["deny"]
+    assert "mcp(brain/*)" in call["settings"]["permissions"]["allow"]
+    assert "--tools" in call["mcp"]["mcpServers"]["brain"]["args"]
+    msg = json.loads(call["stdin"].strip())
+    assert msg["event"] == "user" and msg["message"]["content"].endswith("---\n\nQuestion?")
+
+
+def test_antigravity_not_signed_in(vault, tmp_path):
+    from aibrain.engines import EngineError
+    cli = tmp_path / "agy"
+    cli.write_text("#!/bin/sh\nexit 1\n")
+    cli.chmod(0o755)
+    with pytest.raises(EngineError, match="agy login --no-browser"):
+        run_agent("navigator", "q", vault, settings_for({"kind": "antigravity", "command": str(cli)}))

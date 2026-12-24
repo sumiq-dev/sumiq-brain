@@ -314,6 +314,7 @@ def prepare(model_url: str, name: str = "e2e") -> dict[str, Path]:
         "second": {"kind": "openai", "base_url": model_url, "models": ["second-a", "second-b"]},
         "claude-subscription": {"kind": "claude_code", "command": str(HERE / "fake_claude.py")},
         "chatgpt-subscription": {"kind": "codex", "command": str(HERE / "fake_codex.py")},
+        "antigravity-subscription": {"kind": "antigravity", "command": str(HERE / "fake_agy.py")},
         "anthropic": {"kind": "anthropic", "api_key_env": "E2E_NO_SUCH_KEY"},  # stays unavailable
     }
     settings = {"providers": providers, "agents": {"default": {"provider": "scripted", "model": "scripted-1"}},

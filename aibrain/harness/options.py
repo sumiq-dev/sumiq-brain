@@ -11,10 +11,11 @@ import time
 import urllib.request
 from dataclasses import replace
 
+from ..engines import parse_agy_models
 from ..settings import Provider, Settings
 from .recipes import Recipe
 
-CHAT_KINDS = {"anthropic", "openai", "claude_code", "codex"}  # kinds with a chat engine
+CHAT_KINDS = {"anthropic", "openai", "claude_code", "codex", "antigravity"}  # kinds with a chat engine
 ACCESS_MODES = ("read", "ask", "auto")
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 OPENAI_EFFORTS = ["low", "medium", "high"]
@@ -27,11 +28,31 @@ CLAUDE_MODELS = [
 ]
 CLAUDE_ALIASES = {"opus": "Opus (latest)", "sonnet": "Sonnet (latest)", "haiku": "Haiku (latest)"}
 KIND_LABELS = {"anthropic": "Claude API", "openai": "OpenAI-compatible", "claude_code": "Claude subscription",
-               "codex": "ChatGPT subscription"}
+               "codex": "ChatGPT subscription", "antigravity": "Antigravity subscription"}
 
 _model_cache: dict[str, tuple[float, list[str], str | None]] = {}
 _codex_cache: dict[str, tuple[float, list[dict]]] = {}
+_agy_cache: dict[str, tuple[float, list[dict], dict[tuple[str, str | None], str]]] = {}
 _cache_lock = threading.Lock()
+
+
+def agy_catalog(cli: str) -> tuple[list[dict], dict[tuple[str, str | None], str]]:
+    """The models this Antigravity account can use, from `agy models` (cached for 5 minutes)."""
+    with _cache_lock:
+        hit = _agy_cache.get(cli)
+        if hit and time.monotonic() - hit[0] < 300:
+            return hit[1], hit[2]
+    models, slug_map = [], {}
+    try:
+        proc = subprocess.run([cli, "models"], capture_output=True, text=True, timeout=30)
+        if proc.returncode == 0:
+            models, slug_map = parse_agy_models(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if models:
+        with _cache_lock:
+            _agy_cache[cli] = (time.monotonic(), models, slug_map)
+    return models, slug_map
 
 
 def _codex_models(cli: str) -> list[dict]:
@@ -117,6 +138,15 @@ def provider_info(p: Provider, configured_model: str | None = None, account: dic
             if account is not None and not account.get("signed_in"):
                 available, reason = False, "not signed in: open Accounts"
             models = _codex_models(cli)
+            efforts = sorted({e for m in models for e in m.get("efforts", [])}, key=CLAUDE_EFFORTS.index)
+    elif p.kind == "antigravity":
+        cli = p.options.get("command") or shutil.which("agy")
+        if not cli:
+            available, reason = False, "Antigravity CLI not installed"
+        elif account is not None and not account.get("signed_in"):
+            available, reason = False, "not signed in: open Accounts"
+        else:
+            models, _ = agy_catalog(cli)
             efforts = sorted({e for m in models for e in m.get("efforts", [])}, key=CLAUDE_EFFORTS.index)
     if listed and p.kind != "openai":
         models = [{"id": i, "label": i} for i in listed]
