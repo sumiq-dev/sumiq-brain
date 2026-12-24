@@ -6,7 +6,6 @@ name: Connector binaries
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - "aibrain/connector.py"
       - "aibrain/connector_app.py"
@@ -22,6 +21,8 @@ on:
       - "aibrain/harness/files.py"
       - "tests/test_connector.py"
       - ".github/workflows/connector.yml"
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -79,10 +80,10 @@ jobs:
   release:
     name: Attach binaries to GitHub release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           merge-multiple: true
@@ -90,4 +91,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" artifacts/* --clobber
+          gh release upload "${{ github.event.release.tag_name }}" artifacts/* --clobber
