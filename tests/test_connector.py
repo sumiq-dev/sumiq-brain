@@ -403,3 +403,56 @@ def test_local_files_places_and_repo(tmp_path):
     assert files.call("changed_since", {"folder": str(tmp_path), "since": "; rm -rf /"}) == ""
     with pytest.raises(FilesError, match="bad arguments"):
         files.call("read", {"nonsense": 1})
+
+
+def test_one_click_browser_pairing_and_downloads(app, tmp_path, monkeypatch, capsys):
+    import sys
+
+    from aibrain import autostart
+    from aibrain.connector import pair_browser
+    from aibrain.connector_app import run_standalone
+
+    # 1. Request -> list pending -> approve -> claim once -> second claim fails.
+    opened: list[str] = []
+    config_file = tmp_path / "connector.json"
+    monkeypatch.setenv("BRAIN_CONNECTOR_CONFIG", str(config_file))
+
+    def approve_when_opened(url: str):
+        opened.append(url)
+        rid = url.split("?pair=")[1]
+        pending = app.get("/api/connectors/requests", headers=H).json()
+        assert [r["id"] for r in pending] == [rid] and "secret" not in pending[0]
+        assert app.post(f"/api/connectors/requests/{rid}/approve", headers=H).status_code == 200
+
+    cfg = pair_browser("http://app", "Work Laptop", send=sender(app),
+                       open_browser=approve_when_opened, poll_interval=0.01, log=lambda m: None)
+    assert cfg["name"] == "Work Laptop" and cfg["token"] and config_file.is_file()
+    assert len(opened) == 1 and "/?pair=" in opened[0]
+    assert app.get("/api/connectors/requests", headers=H).json() == []
+
+    # Wrong secret and deny flow.
+    req = app.post("/api/connector/request", json={"name": "Guest", "system": "Windows", "version": 1}).json()
+    assert app.post("/api/connector/claim", json={"request_id": req["request_id"], "secret": "wrong"}).status_code == 400
+    assert app.post(f"/api/connectors/requests/{req['request_id']}/deny", headers=H).status_code == 200
+    assert app.post("/api/connector/claim", json={"request_id": req["request_id"], "secret": req["secret"]}).json() == {"status": "denied"}
+
+    # 2. Downloads endpoint (remote GitHub Releases default + local bundled file override + traversal blocked).
+    dls = app.get("/api/connectors/downloads", headers=H).json()["items"]
+    assert {d["os"] for d in dls} == {"linux", "macos", "windows"}
+    assert all(not d["local"] for d in dls)
+
+    dl_dir = tmp_path / "downloads"
+    dl_dir.mkdir()
+    (dl_dir / "sumiq-brain-connector-linux").write_bytes(b"ELF-TEST")
+    monkeypatch.setenv("BRAIN_DOWNLOADS_DIR", str(dl_dir))
+    dls2 = {d["os"]: d for d in app.get("/api/connectors/downloads", headers=H).json()["items"]}
+    assert dls2["linux"]["local"] is True and dls2["linux"]["url"] == "/api/connectors/download/sumiq-brain-connector-linux"
+    assert app.get(dls2["linux"]["url"], headers=H).content == b"ELF-TEST"
+    assert app.get("/api/connectors/download/not-allowed.bin", headers=H).status_code == 404
+
+    # 3. Standalone binary entrypoint & frozen autostart command.
+    assert run_standalone(["--version"]) == 0
+    assert "protocol v1" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert autostart._command() == [sys.executable]
+

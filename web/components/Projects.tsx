@@ -5,8 +5,16 @@
 // in it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Browse, Project, ProjectsState, Unauthorized } from "@/lib/api";
+import { api, Browse, ConnectorDownload, PairingRequest, Project, ProjectsState, Unauthorized } from "@/lib/api";
 import { NoteChip, NoteLinks } from "./Notes";
+
+function detectOs(): "linux" | "macos" | "windows" {
+  if (typeof navigator === "undefined") return "linux";
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes("win")) return "windows";
+  if (ua.includes("mac")) return "macos";
+  return "linux";
+}
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -51,14 +59,26 @@ export function ProjectsDialog({
   const [browse, setBrowse] = useState<Browse | null>(null); // the folder being looked at, to pick one
   const [where, setWhere] = useState(""); // whose folders are looked at: "" the app's own, else a computer's id
   const [pairing, setPairing] = useState<{ code: string; minutes: number } | null>(null);
+  const [requests, setRequests] = useState<PairingRequest[]>([]);
+  const [downloads, setDownloads] = useState<ConnectorDownload[]>([]);
 
   const fail = useCallback(
     (e: unknown) => (e instanceof Unauthorized ? onFail(e) : setError(e instanceof Error ? e.message : String(e))),
     [onFail],
   );
-  const refresh = useCallback(() => api.projects().then(setState).catch(fail), [fail]);
+  const refresh = useCallback(() => {
+    api.projects().then(setState).catch(fail);
+    api
+      .connectorRequests()
+      .then(setRequests)
+      .catch(() => {});
+  }, [fail]);
   useEffect(() => {
     refresh();
+    api
+      .connectorDownloads()
+      .then((d) => setDownloads(d.items))
+      .catch(() => {});
   }, [refresh]);
   // A mapping run takes a while: look again until it is done.
   const mapping = !!state?.projects.some((p) => p.mapping);
@@ -181,6 +201,21 @@ export function ProjectsDialog({
     }
   };
 
+  const decideRequest = async (id: string, approve: boolean) => {
+    setError(null);
+    try {
+      if (approve) await api.approveConnectorRequest(id);
+      else await api.denyConnectorRequest(id);
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const myOs = detectOs();
+  const primaryDownload = downloads.find((d) => d.os === myOs) || downloads[0];
+  const otherDownloads = downloads.filter((d) => d !== primaryDownload);
+
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal projects" role="dialog" aria-label="Projects">
@@ -280,6 +315,53 @@ export function ProjectsDialog({
             A small program on your computer, the connector, lets agents work in its folders, with whatever is plugged
             into it. Nothing is copied or mounted, and git there uses that computer&apos;s own sign-in.
           </p>
+          {primaryDownload && (
+            <div className="connector-downloads">
+              <a
+                className="btn small primary"
+                href={primaryDownload.url}
+                download={primaryDownload.filename}
+                target={primaryDownload.local ? undefined : "_blank"}
+                rel={primaryDownload.local ? undefined : "noopener noreferrer"}
+              >
+                Download for {primaryDownload.label}
+              </a>
+              {otherDownloads.map((d) => (
+                <a
+                  key={d.os}
+                  className="btn small"
+                  href={d.url}
+                  download={d.filename}
+                  target={d.local ? undefined : "_blank"}
+                  rel={d.local ? undefined : "noopener noreferrer"}
+                >
+                  {d.label}
+                </a>
+              ))}
+              <span className="muted connector-note">
+                Double-click to connect in your browser (unsigned for now: Windows/macOS may ask to confirm on first
+                start).
+              </span>
+            </div>
+          )}
+          {requests.length > 0 && (
+            <ul className="machine-list">
+              {requests.map((r) => (
+                <li key={r.id}>
+                  <span className="dot" aria-hidden />
+                  <span className="machine-name">
+                    Allow {r.name}?<small>{r.system ? `${r.system} · ` : ""}wants to connect</small>
+                  </span>
+                  <button type="button" className="btn small primary" onClick={() => decideRequest(r.id, true)}>
+                    Allow
+                  </button>
+                  <button type="button" className="btn small" onClick={() => decideRequest(r.id, false)}>
+                    Deny
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           {state && state.machines.length === 0 && !pairing && <p className="muted">No computer is connected yet.</p>}
           <ul className="machine-list">
             {state?.machines.map((m) => (

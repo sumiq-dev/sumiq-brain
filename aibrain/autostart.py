@@ -23,7 +23,9 @@ class AutostartError(RuntimeError):
 
 
 def _command() -> list[str]:
-    """How to start the connector with what was saved: this very Python, so it finds the package."""
+    """How to start the connector with what was saved: the standalone binary when frozen, else this Python."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
     return [sys.executable, "-m", "aibrain.connector"]
 
 

@@ -27,6 +27,8 @@ from .files import FilesError
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I
 CODE_TTL = 10 * 60.0
+REQUEST_TTL = 10 * 60.0
+MAX_PENDING_REQUESTS = 10
 MAX_WRONG_CODES = 10
 POLL_SECONDS = 25.0      # how long a connector's request for work is held open
 ONLINE_WITHIN = 40.0     # a connector that asked for work this recently is connected
@@ -55,6 +57,7 @@ class Connectors:
         self.file = file
         self._lock = threading.RLock()
         self._codes: dict[str, float] = {}           # pairing code -> when it expires
+        self._requests: dict[str, dict] = {}         # one-click browser pairing requests
         self._wrong = 0
         self._queues: dict[str, queue.Queue] = {}    # connector id -> jobs waiting for it
         self._jobs: dict[str, _Job] = {}             # job id -> job handed out, result pending
@@ -135,6 +138,85 @@ class Connectors:
                          "paired": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
             self._write(data)
         return {"id": cid, "name": name, "token": token}
+
+    def _register_machine(self, name: str, system: str = "") -> dict:
+        cid, token = uuid.uuid4().hex[:10], secrets.token_urlsafe(32)
+        data = self._read()
+        name = " ".join(str(name or "").split())[:60] or "A computer"
+        taken = {str(c.get("name")) for c in data.values()}
+        base, n = name, 2
+        while name in taken:
+            name, n = f"{base} ({n})", n + 1
+        data[cid] = {"name": name, "system": str(system or "")[:40], "token": _hash(token),
+                     "paired": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+        self._write(data)
+        return {"id": cid, "name": name, "token": token}
+
+    def _prune_requests(self) -> None:
+        now = time.monotonic()
+        self._requests = {rid: r for rid, r in self._requests.items() if r["expires"] > now}
+
+    def request_pair(self, name: str, system: str = "") -> dict:
+        """Start a one-click browser pairing request ('Allow this computer?')."""
+        with self._lock:
+            self._prune_requests()
+            pending = [r for r in self._requests.values() if r["status"] == "pending"]
+            if len(pending) >= MAX_PENDING_REQUESTS:
+                raise ConnectorError("too many pending pairing requests; approve or wait for them to expire")
+            rid = uuid.uuid4().hex[:12]
+            secret = secrets.token_urlsafe(24)
+            clean_name = " ".join(str(name or "").split())[:60] or "A computer"
+            clean_sys = str(system or "")[:40]
+            self._requests[rid] = {
+                "id": rid, "secret": _hash(secret), "name": clean_name, "system": clean_sys,
+                "status": "pending", "result": None,
+                "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "expires": time.monotonic() + REQUEST_TTL,
+            }
+        return {"request_id": rid, "secret": secret, "minutes": int(REQUEST_TTL // 60)}
+
+    def pending_requests(self) -> list[dict]:
+        """Unexpired one-click pairing requests waiting for the user's decision."""
+        with self._lock:
+            self._prune_requests()
+            return [{"id": r["id"], "name": r["name"], "system": r["system"], "created": r["created"]}
+                    for r in self._requests.values() if r["status"] == "pending"]
+
+    def approve_request(self, request_id: str) -> dict:
+        """Approve a browser pairing request and mint the machine's token for one-time pickup."""
+        with self._lock:
+            self._prune_requests()
+            req = self._requests.get(request_id)
+            if req is None or req["status"] != "pending":
+                raise KeyError("that pairing request is no longer pending")
+            created = self._register_machine(req["name"], req["system"])
+            req["status"] = "approved"
+            req["result"] = created
+            return {"id": created["id"], "name": created["name"]}
+
+    def deny_request(self, request_id: str) -> None:
+        with self._lock:
+            self._prune_requests()
+            req = self._requests.get(request_id)
+            if req is None or req["status"] != "pending":
+                raise KeyError("that pairing request is no longer pending")
+            req["status"] = "denied"
+
+    def claim_request(self, request_id: str, secret: str) -> dict:
+        """Called by the waiting connector: check whether the user approved or denied it."""
+        with self._lock:
+            self._prune_requests()
+            req = self._requests.get(request_id)
+            if req is None:
+                raise ConnectorError("that pairing request expired or does not exist")
+            if not secret or not hmac.compare_digest(req["secret"], _hash(secret)):
+                raise ConnectorError("invalid pairing secret")
+            if req["status"] == "pending":
+                return {"status": "pending"}
+            self._requests.pop(request_id, None)
+            if req["status"] == "denied":
+                return {"status": "denied"}
+            return {"status": "approved", **req["result"]}
 
     def authenticate(self, token: str) -> str | None:
         """The connector this token belongs to."""

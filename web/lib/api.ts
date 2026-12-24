@@ -84,6 +84,14 @@ export type ProjectsState = {
 
 /** A computer of the user's that runs the connector (`brain connect`): its folders can become projects. */
 export type Machine = { id: string; name: string; system: string; paired: string | null; online: boolean };
+export type PairingRequest = { id: string; name: string; system: string; created: string };
+export type ConnectorDownload = {
+  os: "linux" | "macos" | "windows";
+  label: string;
+  filename: string;
+  url: string;
+  local: boolean;
+};
 
 /** A folder while picking one for a project: whether it is a repository, and the project it already is. */
 export type FolderEntry = { name: string; path: string; git: boolean; project: string | null };
@@ -351,6 +359,12 @@ export const api = {
   },
   /** A one-time code for connecting a computer with `brain connect`. */
   connectorCode: () => request<{ code: string; minutes: number }>("/api/connectors/code", { method: "POST" }),
+  connectorRequests: () => request<PairingRequest[]>("/api/connectors/requests"),
+  approveConnectorRequest: (id: string) =>
+    request<{ id: string; name: string }>(`/api/connectors/requests/${id}/approve`, { method: "POST" }),
+  denyConnectorRequest: (id: string) =>
+    request<{ denied: boolean }>(`/api/connectors/requests/${id}/deny`, { method: "POST" }),
+  connectorDownloads: () => request<{ items: ConnectorDownload[] }>("/api/connectors/downloads"),
   removeConnector: (id: string) => request<{ removed: boolean }>(`/api/connectors/${id}`, { method: "DELETE" }),
   removeProject: (id: string) => request<{ removed: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   /** Have an agent write (or bring up to date) the project's code map; the work is a conversation. */

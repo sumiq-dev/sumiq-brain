@@ -1,0 +1,93 @@
+# Build and test standalone connector binaries on Linux, macOS, and Windows.
+# Produces single-file executables (unsigned for Mark 1) so non-technical users can connect
+# a computer without opening a terminal.
+name: Connector binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "aibrain/connector.py"
+      - "aibrain/connector_app.py"
+      - "aibrain/autostart.py"
+      - "aibrain/harness/files.py"
+      - "tests/test_connector.py"
+      - ".github/workflows/connector.yml"
+  pull_request:
+    paths:
+      - "aibrain/connector.py"
+      - "aibrain/connector_app.py"
+      - "aibrain/autostart.py"
+      - "aibrain/harness/files.py"
+      - "tests/test_connector.py"
+      - ".github/workflows/connector.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Connector (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux
+            artifact: sumiq-brain-connector-linux
+            exe: sumiq-brain-connector-linux
+          - os: macos-latest
+            label: macOS
+            artifact: sumiq-brain-connector-macos
+            exe: sumiq-brain-connector-macos
+          - os: windows-latest
+            label: Windows
+            artifact: sumiq-brain-connector-windows.exe
+            exe: sumiq-brain-connector-windows.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pyinstaller
+      - name: Run connector test suite on ${{ matrix.label }}
+        run: pytest -q tests/test_connector.py
+      - name: Build standalone binary
+        shell: bash
+        run: |
+          pyinstaller --onefile --clean --name "${{ matrix.artifact }}" \
+            --exclude-module anthropic --exclude-module openai --exclude-module fastapi \
+            --exclude-module uvicorn --exclude-module pypdf --exclude-module yaml \
+            aibrain/connector_app.py
+      - name: Smoke-test binary
+        shell: bash
+        run: "./dist/${{ matrix.exe }}" --version
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.exe }}
+          retention-days: 30
+
+  release:
+    name: Attach binaries to GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" artifacts/* --clobber
