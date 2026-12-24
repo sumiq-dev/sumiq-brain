@@ -528,7 +528,8 @@ class Runtime:
                               self.searxng_url, read_only=read_only, auto_approve=opts["access"] == "auto",
                               import_roots=[self.attachments.folder(aid) for aid in attached], attachments=texts,
                               save_conversation=save_asked.set, files=self.projects.files(base.machine),
-                              blocked_paths=blocked, local_only_paths=local_only)
+                              blocked_paths=blocked, local_only_paths=local_only,
+                              thread_approvals=state.setdefault("approvals", {}))
             if state.get("maps"):  # mapping reads the project and writes the brain: the code stays as it is
                 for name in ("fs_write", "fs_edit", "run_command", "save_conversation"):
                     toolbox.tools.pop(name, None)

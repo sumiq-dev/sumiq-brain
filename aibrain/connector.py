@@ -99,16 +99,36 @@ class Connector:
         self.send = send
         self.log = log or (lambda message: print(message, file=sys.stderr, flush=True))
         self.stop = threading.Event()
+        self._cancels: dict[str, threading.Event] = {}
+        self._lock = threading.Lock()
 
     def _do(self, job: dict) -> None:
+        jid = job["id"]
+        cancel = threading.Event()
+        with self._lock:
+            self._cancels[jid] = cancel
+
+        def send_output(chunk: str) -> None:
+            try:
+                self.send(self.url, "/api/connector/output", {"id": jid, "chunk": chunk}, self.token, timeout=15.0)
+            except ConnectError:
+                pass  # streaming chunks are best-effort; the full result still goes back at the end
+
         try:
-            ok, value = True, self.files.call(job["op"], job.get("args") or {})
+            ok, value = True, self.files.call(
+                job["op"], job.get("args") or {},
+                on_output=send_output if job["op"] == "run" else None,
+                cancel=cancel if job["op"] == "run" else None,
+            )
         except FilesError as e:
             ok, value = False, str(e)
         except Exception as e:  # one bad operation must not end the connection
             ok, value = False, f"{type(e).__name__}: {e}"
+        finally:
+            with self._lock:
+                self._cancels.pop(jid, None)
         try:
-            self.send(self.url, "/api/connector/result", {"id": job["id"], "ok": ok, "value": value}, self.token)
+            self.send(self.url, "/api/connector/result", {"id": jid, "ok": ok, "value": value}, self.token)
         except ConnectError as e:
             self.log(f"could not send a result back: {e}")
 
@@ -117,20 +137,29 @@ class Connector:
         body = {"version": VERSION, "machine": self.files.call("machine")}
         if wait is not None:
             body["wait"] = wait
-        jobs = self.send(self.url, "/api/connector/poll", body, self.token, timeout=90.0).get("jobs") or []
+        jobs = self.send(self.url, "/api/connector/poll", body, self.token, timeout=35.0).get("jobs") or []
+        dispatched = 0
         for job in jobs:
+            if job.get("op") == "_cancel":
+                target = str((job.get("args") or {}).get("job_id") or "")
+                with self._lock:
+                    ev = self._cancels.get(target)
+                if ev is not None:
+                    ev.set()
+                continue
+            dispatched += 1
             threading.Thread(target=self._do, args=(job,), daemon=True, name=f"job-{job.get('id')}").start()
-        return len(jobs)
+        return dispatched
 
     def run(self) -> int:
         """Stay connected until stopped. Returns the exit code."""
-        delay, connected = 1.0, False
+        delay, connected = 0.5, False
         while not self.stop.is_set():
             try:
                 self.step()
                 if not connected:
                     self.log(f"connected to {self.url}")
-                connected, delay = True, 1.0
+                connected, delay = True, 0.5
             except ConnectError as e:
                 if getattr(e, "status", None) in (401, 403):
                     self.log("this machine is no longer paired with the app. Connect it again with a new code:\n"
@@ -139,11 +168,11 @@ class Connector:
                 if getattr(e, "status", None) == 426:
                     self.log(f"{e}")
                     return UNPAIRED
-                if connected or delay == 1.0:
+                if connected or delay == 0.5:
                     self.log(f"{e}; trying again")
                 connected = False
                 self.stop.wait(delay)
-                delay = min(delay * 2, 30.0)
+                delay = min(delay * 2, 5.0)
         return 0
 
 

@@ -38,6 +38,7 @@ class NewMessage(BaseModel):
 
 class Decision(BaseModel):
     approved: bool
+    remember: bool = False
 
 
 class LoginCode(BaseModel):
@@ -68,6 +69,15 @@ class JobResult(BaseModel):
     id: str
     ok: bool
     value: object = None
+
+
+class JobOutput(BaseModel):
+    id: str
+    chunk: str = ""
+
+
+class RepoRevert(BaseModel):
+    path: str | None = None
 
 
 class Forget(BaseModel):
@@ -177,6 +187,11 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         wait = POLL_SECONDS if body.wait is None else max(0.0, min(body.wait, POLL_SECONDS))
         return {"jobs": connectors.poll(cid, body.machine, wait)}
 
+    @app.post("/api/connector/output")
+    def connector_output(body: JobOutput, cid: str = Depends(connector)):
+        connectors.output(cid, body.id, body.chunk)
+        return {"ok": True}
+
     @app.post("/api/connector/result")
     def connector_result(body: JobResult, cid: str = Depends(connector)):
         connectors.result(cid, body.id, body.ok, body.value)
@@ -197,6 +212,33 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         except KeyError as e:
             raise HTTPException(404, str(e))
         except (ProjectError, options.OptionsError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/projects/{pid}/changes", dependencies=api)
+    def project_changes(pid: str):
+        try:
+            return runtime.projects.changes(pid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/projects/{pid}/diff", dependencies=api)
+    def project_diff(pid: str, path: str):
+        try:
+            return {"diff": runtime.projects.diff(pid, path)}
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/projects/{pid}/revert", dependencies=api)
+    def project_revert(pid: str, body: RepoRevert):
+        try:
+            return runtime.projects.revert(pid, body.path)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ProjectError as e:
             raise HTTPException(400, str(e))
 
     @app.get("/api/providers", dependencies=api)
@@ -485,7 +527,7 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
 
     @app.post("/api/approvals/{aid}", dependencies=api)
     def decide(aid: str, body: Decision):
-        if not runtime.broker.resolve(aid, body.approved):
+        if not runtime.broker.resolve(aid, body.approved, body.remember):
             raise HTTPException(404, "no such pending approval")
         return {"ok": True}
 

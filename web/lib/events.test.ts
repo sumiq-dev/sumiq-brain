@@ -62,4 +62,32 @@ describe("applyEvent", () => {
     applyEvent(before, event("text", { delta: "b" }));
     expect(before).toEqual([{ kind: "assistant", text: "a" }]);
   });
+
+  it("appends streaming tool_output chunks to the matching tool_call", () => {
+    const items = run([
+      event("tool_call", { id: "c1", name: "run_command", args: { command: "pytest" } }),
+      event("tool_output", { id: "c1", delta: "line 1\n" }),
+      event("tool_output", { id: "c1", delta: "line 2\n" }),
+    ]);
+    expect(items[0].live_output).toBe("line 1\nline 2\n");
+  });
+
+  it("carries approval suggestion and remembered resolution state", () => {
+    const suggestion = { kind: "command" as const, prefix: "pytest", label: "Always allow `pytest` in this chat" };
+    const asked = run([
+      event("approval_request", {
+        approval_id: "a2",
+        tool: "run_command",
+        reason: "$ pytest -q",
+        args: { command: "pytest -q" },
+        suggestion,
+      }),
+    ]);
+    expect(asked[0].suggestion).toEqual(suggestion);
+    const resolved = applyEvent(
+      asked,
+      event("approval_resolved", { approval_id: "a2", approved: true, remember: true }),
+    );
+    expect(resolved[0]).toMatchObject({ resolved: true, approved: true, remember: true });
+  });
 });

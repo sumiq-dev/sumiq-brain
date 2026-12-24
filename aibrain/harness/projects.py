@@ -271,6 +271,30 @@ class Projects:
                                    "commit": self._repo(project).get("commit"), "thread": thread}
             self._write(data)
 
+    def changes(self, pid: str) -> dict:
+        """Uncommitted file changes in a project's repository."""
+        project = self.get(pid)
+        try:
+            return self.files(project.machine).call("repo_changes", {"folder": str(project.folder)})
+        except FilesError as e:
+            raise ProjectError(str(e))
+
+    def diff(self, pid: str, path: str) -> str:
+        """Unified diff for one uncommitted file in a project's repository."""
+        project = self.get(pid)
+        try:
+            return self.files(project.machine).call("repo_diff", {"folder": str(project.folder), "path": path})
+        except FilesError as e:
+            raise ProjectError(str(e))
+
+    def revert(self, pid: str, path: str | None = None) -> dict:
+        """Revert one uncommitted file (or all uncommitted files) in a project's repository."""
+        project = self.get(pid)
+        try:
+            return self.files(project.machine).call("repo_revert", {"folder": str(project.folder), "path": path})
+        except FilesError as e:
+            raise ProjectError(str(e))
+
     # -------------------------------------------------------------- what is shown
 
     def has_map(self, project: Project) -> bool:

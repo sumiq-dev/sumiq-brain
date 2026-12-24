@@ -171,6 +171,18 @@ export type Left = { action: "none" | "ask" | "saved"; again?: boolean; saved?: 
 /** A web page behind a tool result: one that was read ("page") or a search result ("result"). */
 export type Source = { url: string; title?: string; kind?: "page" | "result" };
 
+export type ApprovalSuggestion = { kind: "writes" | "command"; prefix?: string; label: string };
+
+export type RepoFileChange = {
+  path: string;
+  status: "modified" | "added" | "deleted" | "untracked" | "renamed";
+  staged: boolean;
+  added: number;
+  removed: number;
+};
+
+export type RepoChangesState = { git: boolean; branch: string | null; files: RepoFileChange[] };
+
 export type Item = {
   kind: "user" | "assistant" | "tool_call" | "tool_result" | "error" | "usage" | "approval" | "notice";
   text?: string;
@@ -179,6 +191,7 @@ export type Item = {
   name?: string;
   args?: Record<string, unknown>;
   output?: string;
+  live_output?: string;
   is_error?: boolean;
   server?: boolean;
   sources?: Source[];
@@ -193,8 +206,10 @@ export type Item = {
   approval_id?: string;
   tool?: string;
   reason?: string;
+  suggestion?: ApprovalSuggestion;
   resolved?: boolean;
   approved?: boolean;
+  remember?: boolean;
 };
 
 export type RunEvent = Item & {
@@ -305,6 +320,14 @@ export const api = {
   removeProject: (id: string) => request<{ removed: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
   /** Have an agent write (or bring up to date) the project's code map; the work is a conversation. */
   mapProject: (id: string) => request<{ thread: string; run: string }>(`/api/projects/${id}/map`, { method: "POST" }),
+  projectChanges: (id: string) => request<RepoChangesState>(`/api/projects/${id}/changes`),
+  projectDiff: (id: string, path: string) =>
+    request<{ diff: string }>(`/api/projects/${id}/diff?path=${encodeURIComponent(path)}`),
+  projectRevert: (id: string, path?: string) =>
+    request<{ reverted: string[]; skipped: string[] }>(`/api/projects/${id}/revert`, {
+      method: "POST",
+      body: JSON.stringify({ path: path ?? null }),
+    }),
   deleteThread: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}`, { method: "DELETE" }),
   send: (id: string, text: string, attachments: string[] = []) =>
     request<{ run_id: string }>(`/api/threads/${id}/messages`, {
@@ -336,8 +359,11 @@ export const api = {
     request<Login>(`/api/accounts/logins/${id}/code`, { method: "POST", body: JSON.stringify({ code }) }),
   cancelLogin: (id: string) => request<Login>(`/api/accounts/logins/${id}`, { method: "DELETE" }),
   logout: (kind: string) => request<Account>(`/api/accounts/${kind}/logout`, { method: "POST" }),
-  decide: (approvalId: string, approved: boolean) =>
-    request<{ ok: boolean }>(`/api/approvals/${approvalId}`, { method: "POST", body: JSON.stringify({ approved }) }),
+  decide: (approvalId: string, approved: boolean, remember = false) =>
+    request<{ ok: boolean }>(`/api/approvals/${approvalId}`, {
+      method: "POST",
+      body: JSON.stringify({ approved, remember }),
+    }),
 };
 
 /** Complete server-sent events in `buffer`, and the unfinished remainder to keep for the next chunk. */

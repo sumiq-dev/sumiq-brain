@@ -42,9 +42,10 @@ def _hash(token: str) -> str:
 
 
 class _Job:
-    def __init__(self, op: str, args: dict):
+    def __init__(self, op: str, args: dict, on_output=None):
         self.id = uuid.uuid4().hex[:12]
         self.op, self.args = op, args
+        self.on_output = on_output
         self.done = threading.Event()
         self.ok, self.value = False, None
 
@@ -171,8 +172,20 @@ class Connectors:
         live = [j for j in jobs if not j.done.is_set()]  # not the ones whose caller gave up waiting
         with self._lock:
             for job in live:
-                self._jobs[job.id] = job
+                if job.op != "_cancel":
+                    self._jobs[job.id] = job
         return [{"id": j.id, "op": j.op, "args": j.args} for j in live]
+
+    def output(self, cid: str, job_id: str, chunk: str) -> None:
+        """Called by the connector: a live output chunk from a running command."""
+        self._seen[cid] = time.monotonic()
+        with self._lock:
+            job = self._jobs.get(job_id)
+        if job is not None and job.on_output is not None and chunk:
+            try:
+                job.on_output(chunk)
+            except Exception:
+                pass
 
     def result(self, cid: str, job_id: str, ok: bool, value) -> None:
         """Called by the connector: what an operation came to."""
@@ -183,19 +196,33 @@ class Connectors:
             job.ok, job.value = bool(ok), value
             job.done.set()
 
-    def call(self, cid: str, op: str, args: dict | None = None, timeout: float = CALL_TIMEOUT):
+    def cancel_job(self, cid: str, job_id: str) -> None:
+        """Ask a connected machine to stop a running command immediately."""
+        self._queue(cid).put(_Job("_cancel", {"job_id": job_id}))
+
+    def call(self, cid: str, op: str, args: dict | None = None, timeout: float = CALL_TIMEOUT,
+             on_output=None, cancel: threading.Event | None = None):
         """Have a machine do one operation (see files.LocalFiles) and wait for the result."""
         if not self.known(cid):
             raise FilesError("the computer this folder is on was removed from the app")
         if not self.online(cid):
             raise FilesError(f"{self.name(cid)} is not connected: start `brain connect` on it")
-        job = _Job(op, args or {})
+        job = _Job(op, args or {}, on_output=on_output)
         self._queue(cid).put(job)
-        if not job.done.wait(timeout):
-            job.done.set()  # late results are dropped, and a job not yet handed out is skipped
-            with self._lock:
-                self._jobs.pop(job.id, None)
-            raise FilesError(f"{self.name(cid)} did not answer in {int(timeout)}s")
+        deadline = time.monotonic() + timeout
+        sent_cancel = False
+        while not job.done.wait(0.15):
+            if cancel is not None and cancel.is_set() and not sent_cancel:
+                sent_cancel = True
+                self.cancel_job(cid, job.id)
+                deadline = min(deadline, time.monotonic() + 3.0)
+            if time.monotonic() >= deadline:
+                job.done.set()  # late results are dropped, and a job not yet handed out is skipped
+                with self._lock:
+                    self._jobs.pop(job.id, None)
+                if sent_cancel:
+                    return "cancelled"
+                raise FilesError(f"{self.name(cid)} did not answer in {int(timeout)}s")
         if not job.ok:
             raise FilesError(str(job.value))
         return job.value
@@ -214,8 +241,8 @@ class RemoteFiles:
     def __init__(self, connectors: Connectors, cid: str):
         self.connectors, self.cid = connectors, cid
 
-    def call(self, op: str, args: dict | None = None):
+    def call(self, op: str, args: dict | None = None, *, on_output=None, cancel: threading.Event | None = None):
         args = args or {}
         # A command may run for as long as it was allowed to; give the answer time to come back.
         timeout = min(int(args.get("timeout") or 120), 900) + 30 if op == "run" else CALL_TIMEOUT
-        return self.connectors.call(self.cid, op, args, timeout)
+        return self.connectors.call(self.cid, op, args, timeout, on_output=on_output, cancel=cancel)

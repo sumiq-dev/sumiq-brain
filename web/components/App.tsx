@@ -22,6 +22,7 @@ import { ChatControls } from "./Controls";
 import { Mark } from "./Mark";
 import { Conversation } from "./Messages";
 import { NoteLinks, NotePanel } from "./Notes";
+import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -129,6 +130,7 @@ export default function App() {
   // The note open beside the chat is the last of these; the ones before it are where "Back" goes.
   const [notes, setNotes] = useState<string[]>([]);
   const [mapNote, setMapNote] = useState<string | null>(null); // the note the brain map opens on
+  const [repoRefresh, setRepoRefresh] = useState(0);
   const streamAbort = useRef<AbortController | null>(null);
   const justCreated = useRef<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -183,6 +185,7 @@ export default function App() {
         if (streamAbort.current === ctrl) {
           setRunId(null);
           refreshThreads();
+          setRepoRefresh((n) => n + 1);
           // What is in the brain is now a message behind.
           if (!savedNow) setSaved((was) => (was ? { ...was, up_to_date: false } : was));
         }
@@ -555,6 +558,15 @@ export default function App() {
             {recipe?.project && <span className="project-tag">Project</span>}
             <span className="recipe-name">{recipe?.name}</span>
             <ToolBadges recipe={recipe} />
+            {recipe?.project && (
+              <RepoChanges
+                key={recipe.project}
+                projectId={recipe.project}
+                disabled={!!runId}
+                refreshKey={repoRefresh}
+                onFail={fail}
+              />
+            )}
             {current && items.some((i) => i.kind === "assistant") && (
               <SaveToBrain
                 key={current}
@@ -628,7 +640,11 @@ export default function App() {
                 </div>
               </div>
             )}
-            <Conversation items={items} running={!!runId} onDecide={(id, ok) => api.decide(id, ok).catch(fail)} />
+            <Conversation
+              items={items}
+              running={!!runId}
+              onDecide={(id, ok, rem) => api.decide(id, ok, rem).catch(fail)}
+            />
             {runId && <div className="thinking">Working…</div>}
             <div ref={bottom} />
           </section>

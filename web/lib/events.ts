@@ -20,12 +20,28 @@ export function applyEvent(items: Item[], e: RunEvent): Item[] {
     case "notice":
       next.push({ ...e, kind: e.type } as Item);
       return next;
+    case "tool_output":
+      if (!e.id || !e.delta) return items;
+      return next.map((i) => {
+        if (i.kind !== "tool_call" || i.id !== e.id) return i;
+        const combined = (i.live_output || "") + e.delta;
+        return { ...i, live_output: combined.length > 24000 ? "…\n" + combined.slice(-24000) : combined };
+      });
     case "approval_request":
-      next.push({ kind: "approval", approval_id: e.approval_id, tool: e.tool, reason: e.reason, args: e.args });
+      next.push({
+        kind: "approval",
+        approval_id: e.approval_id,
+        tool: e.tool,
+        reason: e.reason,
+        args: e.args,
+        ...(e.suggestion ? { suggestion: e.suggestion } : {}),
+      });
       return next;
     case "approval_resolved":
       return next.map((i) =>
-        i.kind === "approval" && i.approval_id === e.approval_id ? { ...i, resolved: true, approved: e.approved } : i,
+        i.kind === "approval" && i.approval_id === e.approval_id
+          ? { ...i, resolved: true, approved: e.approved, ...(e.remember ? { remember: true } : {}) }
+          : i,
       );
     case "done":
       if (e.usage && (Object.keys(e.usage).length || e.model)) {
