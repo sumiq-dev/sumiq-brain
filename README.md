@@ -137,6 +137,7 @@ In the web UI, the controls under the message box change the current conversatio
 - **Thinking:** the model's effort level.
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders. Under *Ask before changes*, approval prompts also offer per-conversation shortcuts (allow file edits or a specific command prefix for that chat) without switching to full auto.
 - **Live terminal & repository changes:** `run_command` streams output live while running and stops immediately on **Stop** (both locally and on connected machines). Project chats show a **Changes** popover in the top bar with per-file git diffs and one-click per-file or full revert.
+- **Agents, external MCP & bookkeeping:** open **Agents & MCP** in the sidebar to create or edit agent recipes (including one-click **Bookkeeper** and **Researcher** templates) without writing YAML. Any recipe can attach external stdio or Streamable HTTP MCP servers (`mcp_servers`, supporting `${ENV_VAR}` expansion and per-chat approval rules) and enable deterministic **Bookkeeping ledger** tools (`ledger_record`, `ledger_query`, `ledger_delete`) backed by a git-versioned CSV (`areas/bookkeeping/ledger.csv`) with exact `Decimal` VAT/net/gross math.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
 other models (Antigravity, local ones through Ollama, any OpenAI-compatible server) search through a private

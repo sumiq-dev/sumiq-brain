@@ -22,7 +22,7 @@ from .accounts import Accounts
 from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
 from .chat import CHAT_ENGINES, TurnResult
 from .projects import RECIPE_PREFIX, ProjectError, Projects
-from .recipes import Recipe
+from .recipes import STANDARD, Recipe, delete_recipe, save_recipe, standard_recipe
 from .store import Store
 from .toolbox import ApprovalBroker, Toolbox
 
@@ -60,6 +60,12 @@ def build_system(recipe: Recipe, vault: Vault, read_only: bool = False, project:
         caps.append(f"You can run shell commands there; the user approves each command{allowed}.")
     if recipe.web:
         caps.append("You can search the web and read web pages.")
+    if recipe.bookkeeping:
+        caps.append("You have deterministic bookkeeping ledger tools (ledger_record, ledger_query, ledger_delete) "
+                    "backed by a git-versioned CSV in the vault. Use them for exact net/VAT/gross math and totals.")
+    if recipe.mcp_servers:
+        caps.append("You also have tools from attached external MCP servers: "
+                    + ", ".join(sorted(recipe.mcp_servers)) + ".")
     if not (recipe.files or recipe.shell):
         caps.append("You cannot access the user's files or run commands in this chat.")
     if read_only:
@@ -135,10 +141,12 @@ class Transcript:
 
 class Runtime:
     def __init__(self, vault: Vault, settings: Settings, recipes: dict[str, Recipe], store: Store,
-                 workdir: Path, searxng_url: str | None = None, projects: Projects | None = None):
+                 workdir: Path, searxng_url: str | None = None, projects: Projects | None = None,
+                 recipes_dir: Path | None = None):
         self.vault = vault
         self.settings = settings
         self.recipes = recipes
+        self.recipes_dir = recipes_dir or (workdir / "recipes")
         # Projects bring their own agent setups, kept in `recipes` next to the ones from files.
         self.projects = projects or Projects(vault, workdir / "workspaces", workdir / "projects.yaml")
         self._mapping: dict[str, str] = {}  # project id -> the conversation that maps (or mapped) it
@@ -194,6 +202,25 @@ class Runtime:
         self.projects.remove(pid)
         self._mapping.pop(pid, None)
         self._refresh_projects()
+
+    # ------------------------------------------------------------------ recipes
+
+    def save_recipe(self, recipe_id: str, data: dict) -> Recipe:
+        """Create or update a non-project agent recipe on disk and reload it live."""
+        recipe = save_recipe(self.recipes_dir, recipe_id, data)
+        self.recipes[recipe.id] = recipe
+        return recipe
+
+    def delete_recipe(self, recipe_id: str) -> bool:
+        """Delete a custom recipe YAML. Deleting an overridden 'standard' restores the built-in default."""
+        removed = delete_recipe(self.recipes_dir, recipe_id)
+        if recipe_id == STANDARD:
+            self.recipes[STANDARD] = standard_recipe()
+            return removed
+        if not removed and recipe_id not in self.recipes:
+            raise KeyError(f"unknown recipe '{recipe_id}'")
+        self.recipes.pop(recipe_id, None)
+        return True
 
     def map_project(self, pid: str) -> dict:
         """Have an agent read the project and write (or bring up to date) its code map. The work is an
@@ -542,8 +569,10 @@ class Runtime:
             traceback.print_exc()
             emit({"type": "error", "message": f"internal error: {type(e).__name__}: {e}"})
         finally:
-            if toolbox is not None and toolbox.ctx.touched_local_only:
-                state["touched_local_only"] = True
+            if toolbox is not None:
+                if toolbox.ctx.touched_local_only:
+                    state["touched_local_only"] = True
+                toolbox.close()
             transcript.flush()
             items = notices + [("user", {"text": text, **({"attachments": shown} if shown else {})})] + transcript.items
             if result.usage or result.model:

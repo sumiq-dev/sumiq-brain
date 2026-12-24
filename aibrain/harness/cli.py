@@ -52,11 +52,12 @@ def project_roots(settings: Settings) -> list[Path]:
 
 def runtime_for(vault: Vault, settings: Settings) -> Runtime:
     data = harness_dir()
-    config = recipes_dir(settings).parent
+    rdir = recipes_dir(settings)
+    config = rdir.parent
     projects = Projects(vault, workspaces_root(settings), config / "projects.yaml", project_roots(settings),
                         Connectors(config / "connectors.json"))
-    return Runtime(vault, settings, load_recipes(recipes_dir(settings)), Store(data / "harness.db"), data,
-                   searxng_url=searxng_url(settings), projects=projects)
+    return Runtime(vault, settings, load_recipes(rdir), Store(data / "harness.db"), data,
+                   searxng_url=searxng_url(settings), projects=projects, recipes_dir=rdir)
 
 
 def _short(args: dict, limit: int = 120) -> str:

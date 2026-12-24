@@ -23,6 +23,7 @@ from .attachments import MAX_BYTES, AttachmentError, public
 from ..connector import VERSION as CONNECTOR_VERSION
 from .connectors import POLL_SECONDS, ConnectorError
 from .projects import ProjectError
+from .recipes import RecipeError
 from .runtime import Runtime
 
 
@@ -80,6 +81,22 @@ class RepoRevert(BaseModel):
     path: str | None = None
 
 
+class SaveRecipe(BaseModel):
+    id: str
+    name: str = ""
+    description: str = ""
+    instructions: str = ""
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    tools: dict = {}
+    workspaces: list[str] = []
+    shell_allow: list[str] = []
+    approve_writes: bool = True
+    save: str | None = None
+    mcp_servers: dict = {}
+
+
 class Forget(BaseModel):
     note: str | None = None  # None: all of them
 
@@ -129,6 +146,24 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     @app.get("/api/recipes", dependencies=api)
     def recipes():
         return [{**r.summary(), "defaults": options.defaults(r, runtime.settings)} for r in runtime.recipes.values()]
+
+    @app.post("/api/recipes", dependencies=api)
+    def upsert_recipe(body: SaveRecipe):
+        try:
+            r = runtime.save_recipe(body.id, body.model_dump(exclude={"id"}))
+        except RecipeError as e:
+            raise HTTPException(400, str(e))
+        return {**r.summary(), "defaults": options.defaults(r, runtime.settings)}
+
+    @app.delete("/api/recipes/{rid}", dependencies=api)
+    def remove_recipe(rid: str):
+        try:
+            runtime.delete_recipe(rid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except RecipeError as e:
+            raise HTTPException(400, str(e))
+        return {"removed": True}
 
     # Projects: folders of code with a place in the brain (see projects.py). Each is also a recipe.
     @app.get("/api/projects", dependencies=api)
