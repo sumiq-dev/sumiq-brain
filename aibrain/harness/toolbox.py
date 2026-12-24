@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import tools as brain_tools
+from .. import ledger, tools as brain_tools
 from ..extractors import extract_text, html_to_text
 from ..vault import Vault, VaultError
 from .files import FilesError, LocalFiles
+from .mcp_client import McpClientError, connect_mcp, sanitize_tool_name
 from .recipes import Recipe
 
 MAX_RESULT_CHARS = 30_000
@@ -92,8 +93,10 @@ def command_prefix(command: str) -> str | None:
     return first
 
 
-def approval_suggestion(tool: str, args: dict) -> dict | None:
+def approval_suggestion(tool: str, args: dict, mcp_server: str | None = None) -> dict | None:
     """Optional 'remember for this chat' rule offered alongside an approval request."""
+    if mcp_server:
+        return {"kind": "mcp", "server": mcp_server, "label": f"Allow `{mcp_server}` MCP tools in this chat"}
     if tool in ("fs_write", "fs_edit"):
         return {"kind": "writes", "label": "Allow file edits in this chat"}
     if tool == "run_command":
@@ -172,6 +175,8 @@ class Toolbox:
         self.auto_approve = auto_approve  # "full auto": nothing waits for the user
         self.thread_approvals = thread_approvals if thread_approvals is not None else {}
         self._call_local = threading.local()
+        self._mcp_clients: list = []
+        self._mcp_tool_server: dict[str, str] = {}
         # Files of a project on this machine can be added to the brain as sources; a connected machine's can't.
         local = recipe.workspaces if recipe.machine is None else []
         self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + local,
@@ -190,10 +195,23 @@ class Toolbox:
             self._add_shell_tool()
         if recipe.web:
             self._add_web_tools()
+        if recipe.bookkeeping:
+            self._add_bookkeeping_tools()
+        if recipe.mcp_servers:
+            self._add_mcp_servers()
         if attachments:
             self._add_attachment_tool(attachments)
         if save_conversation and not read_only:
             self._add_save_tool(save_conversation)
+
+    def close(self) -> None:
+        """Close any external MCP server connections opened for this turn."""
+        for client in self._mcp_clients:
+            try:
+                client.close()
+            except Exception:
+                pass
+        self._mcp_clients.clear()
 
     def specs(self, exclude: set[str] = frozenset()) -> list[Tool]:
         return [t for name, t in self.tools.items() if name not in exclude]
@@ -210,7 +228,7 @@ class Toolbox:
                 raise ToolError(f"tool '{name}' is not available to this agent")
             reason = tool.approval(args) if tool.approval and not self.auto_approve else None
             if reason:
-                suggestion = approval_suggestion(name, args)
+                suggestion = approval_suggestion(name, args, self._mcp_tool_server.get(name))
                 approved, remember = self.broker.request(
                     self.run_id, name, args, reason, self.emit, self.cancel, suggestion=suggestion
                 )
@@ -246,6 +264,12 @@ class Toolbox:
             if prefix not in cmds:
                 cmds.append(prefix)
             self.emit({"type": "notice", "text": f"Allowed `{prefix}` commands for this conversation."})
+        elif kind == "mcp" and suggestion.get("server"):
+            server = str(suggestion["server"])
+            servers = self.thread_approvals.setdefault("mcp", [])
+            if server not in servers:
+                servers.append(server)
+            self.emit({"type": "notice", "text": f"Allowed `{server}` MCP tools for this conversation."})
 
     # ------------------------------------------------------------------- brain
 
@@ -409,6 +433,157 @@ class Toolbox:
             "web_search", "Search the web. Returns titles, URLs and snippets; use web_fetch to read a page.",
             _schema({"query": {"type": "string"}, "limit": {"type": "integer", "description": "default 8, at most 20"}},
                     ["query"]), web_search)
+
+    # ------------------------------------------------------------ bookkeeping
+
+    def _add_bookkeeping_tools(self) -> None:
+        def _checked_path(raw: str | None) -> str:
+            rel = ledger._norm_ledger_path(self.vault, raw)
+            self.ctx.check_access(rel)
+            return rel
+
+        def ledger_query(args):
+            with self.vault.lock:
+                rel = _checked_path(args.get("path"))
+                report = ledger.query_entries(
+                    self.vault,
+                    path=rel,
+                    year=args.get("year"),
+                    month=args.get("month"),
+                    kind=args.get("kind"),
+                    category=args.get("category"),
+                    vendor=args.get("vendor"),
+                    currency=args.get("currency"),
+                )
+            return ledger.format_report(report)
+
+        self.tools["ledger_query"] = Tool(
+            "ledger_query",
+            "Query the deterministic bookkeeping CSV ledger in the vault and compute exact Decimal net/tax/gross "
+            "and VAT totals by currency and category.",
+            _schema({
+                "path": {"type": "string", "description": f"Vault-relative CSV path (default {ledger.DEFAULT_LEDGER})"},
+                "year": {"type": "integer", "description": "Filter by 4-digit year, e.g. 2026"},
+                "month": {"type": "integer", "description": "Filter by month 1-12"},
+                "kind": {"type": "string", "enum": ["expense", "income"]},
+                "category": {"type": "string", "description": "Substring filter on category"},
+                "vendor": {"type": "string", "description": "Substring filter on vendor"},
+                "currency": {"type": "string", "description": "3-letter currency code, e.g. EUR"},
+            }, []),
+            ledger_query,
+        )
+
+        if self.read_only:
+            return
+
+        def ledger_record(args):
+            with self.vault.lock:
+                rel = _checked_path(args.get("path"))
+                with self.vault.transaction(self.ctx.actor, f"ledger record {args.get('vendor', '')}"):
+                    saved_path, entry = ledger.record_entry(
+                        self.vault,
+                        date=args["date"],
+                        vendor=args["vendor"],
+                        description=args["description"],
+                        kind=args.get("kind") or "expense",
+                        category=args.get("category") or "general",
+                        currency=args.get("currency") or "EUR",
+                        gross=args.get("gross"),
+                        net=args.get("net"),
+                        tax_rate=args.get("tax_rate", 0),
+                        invoice_no=args.get("invoice_no") or "",
+                        source=args.get("source") or "",
+                        notes=args.get("notes") or "",
+                        path=rel,
+                        allow_duplicate=bool(args.get("allow_duplicate", False)),
+                    )
+            return (f"recorded {entry.id} in {saved_path}: {entry.date} {entry.kind} {entry.vendor} — "
+                    f"net {entry.net:.2f} + {entry.tax_rate.normalize():f}% ({entry.tax:.2f}) = {entry.gross:.2f} {entry.currency}")
+
+        def ledger_delete(args):
+            with self.vault.lock:
+                rel = _checked_path(args.get("path"))
+                with self.vault.transaction(self.ctx.actor, f"ledger delete {args['id']}"):
+                    saved_path, entry = ledger.delete_entry(self.vault, args["id"], path=rel)
+            return f"deleted {entry.id} ({entry.date} {entry.vendor} {entry.gross:.2f} {entry.currency}) from {saved_path}"
+
+        self.tools["ledger_record"] = Tool(
+            "ledger_record",
+            "Record an expense or income entry in the vault's deterministic bookkeeping CSV ledger. Computes exact "
+            "Decimal net, VAT/tax, and gross amounts from either gross or net plus tax_rate, and blocks duplicate "
+            "invoice numbers or receipt sources.",
+            _schema({
+                "date": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+                "vendor": {"type": "string", "description": "Vendor or customer name"},
+                "description": {"type": "string", "description": "Short item/service description"},
+                "kind": {"type": "string", "enum": ["expense", "income"], "description": "Default 'expense'"},
+                "category": {"type": "string", "description": "e.g. hosting, software, travel, consulting"},
+                "currency": {"type": "string", "description": "3-letter code, default EUR"},
+                "gross": {"type": "number", "description": "Total amount including tax (or pass net)"},
+                "net": {"type": "number", "description": "Amount before tax (or pass gross)"},
+                "tax_rate": {"type": "number", "description": "Tax/VAT percentage, e.g. 19, 7, or 0"},
+                "invoice_no": {"type": "string", "description": "Invoice or receipt number (used for duplicate check)"},
+                "source": {"type": "string", "description": "Wikilink or name of the ingested source receipt"},
+                "notes": {"type": "string"},
+                "path": {"type": "string", "description": f"Vault-relative CSV path (default {ledger.DEFAULT_LEDGER})"},
+                "allow_duplicate": {"type": "boolean"},
+            }, ["date", "vendor", "description"]),
+            ledger_record,
+        )
+
+        self.tools["ledger_delete"] = Tool(
+            "ledger_delete",
+            "Delete a bookkeeping entry from the vault ledger CSV by its ULID id.",
+            _schema({
+                "id": {"type": "string", "description": "Entry ID returned by ledger_record or ledger_query"},
+                "path": {"type": "string", "description": f"Vault-relative CSV path (default {ledger.DEFAULT_LEDGER})"},
+            }, ["id"]),
+            ledger_delete,
+        )
+
+    # ----------------------------------------------------------- external MCP
+
+    def _add_mcp_servers(self) -> None:
+        for server_name, cfg in self.recipe.mcp_servers.items():
+            try:
+                client = connect_mcp(cfg)
+                remote_tools = client.list_tools()
+            except McpClientError as e:
+                self.emit({"type": "notice", "text": f"External MCP server '{server_name}' unavailable: {e}"})
+                continue
+            self._mcp_clients.append(client)
+            for rt in remote_tools:
+                remote_name = str(rt["name"])
+                local_name = sanitize_tool_name(server_name, remote_name)
+                if local_name in self.tools:
+                    continue
+                schema = rt.get("inputSchema")
+                if not isinstance(schema, dict) or schema.get("type") != "object":
+                    schema = {"type": "object", "properties": {}}
+                desc = f"[MCP:{server_name}] " + str(rt.get("description") or remote_name)
+
+                def make_handler(c=client, rname=remote_name):
+                    def _call(args):
+                        try:
+                            text, is_err = c.call_tool(rname, args)
+                        except McpClientError as e:
+                            raise ToolError(str(e))
+                        if is_err:
+                            raise ToolError(text)
+                        return text
+                    return _call
+
+                def make_approval(sname=server_name, rname=remote_name, needs=cfg.approve):
+                    if not needs:
+                        return None
+                    def _reason(args):
+                        if sname in (self.thread_approvals.get("mcp") or []):
+                            return None
+                        return f"Call external MCP tool {sname}/{rname}:\n{json.dumps(args, indent=2, ensure_ascii=False)[:1500]}"
+                    return _reason
+
+                self._mcp_tool_server[local_name] = server_name
+                self.tools[local_name] = Tool(local_name, desc, schema, make_handler(), make_approval())
 
 
 # ---------------------------------------------------------------------- web search

@@ -22,6 +22,7 @@ import { ChatControls } from "./Controls";
 import { Mark } from "./Mark";
 import { Conversation } from "./Messages";
 import { NoteLinks, NotePanel } from "./Notes";
+import { RecipesDialog } from "./Recipes";
 import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
 
@@ -125,6 +126,7 @@ export default function App() {
   const shown = useRef<string | null>(null); // the conversation that was open before this one
   const [showAccounts, setShowAccounts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const [showRecipes, setShowRecipes] = useState(false);
   const [view, setView] = useState<"chat" | "brain">("chat");
   const [menu, setMenu] = useState(false); // phones: the list of conversations, opened from the top bar
   // The note open beside the chat is the last of these; the ones before it are where "Back" goes.
@@ -521,6 +523,15 @@ export default function App() {
                 <span className={`dot${providers.some((p) => p.available) ? " on" : ""}`} aria-hidden />
                 Accounts
               </button>
+              <button
+                className="btn-text"
+                onClick={() => {
+                  setShowRecipes(true);
+                  setMenu(false);
+                }}
+              >
+                Agents &amp; MCP
+              </button>
             </div>
           </div>
         </aside>
@@ -549,6 +560,21 @@ export default function App() {
           <AccountsDialog
             onClose={() => setShowAccounts(false)}
             onChanged={() => api.providers().then(setProviders).catch(fail)}
+          />
+        )}
+        {showRecipes && (
+          <RecipesDialog
+            recipes={recipes}
+            providers={providers}
+            onClose={() => setShowRecipes(false)}
+            onUse={(rid) => {
+              setPlainRecipe(rid);
+              setNewRecipe(rid);
+              setCurrent(null);
+              setView("chat");
+            }}
+            onChanged={() => api.recipes().then(setRecipes).catch(fail)}
+            onFail={fail}
           />
         )}
 

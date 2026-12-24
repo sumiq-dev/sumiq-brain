@@ -3,16 +3,48 @@
 
 import type { BrainGraph } from "./graph";
 
+export type McpServerConfig = {
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  approve?: boolean;
+  timeout?: number;
+};
+
 export type Recipe = {
   id: string;
   name: string;
   description: string;
+  instructions?: string;
   provider: string | null;
   model: string | null;
-  tools: { brain: boolean; files: boolean; shell: boolean; web: boolean };
+  effort?: string | null;
+  tools: { brain: boolean; files: boolean; shell: boolean; web: boolean; bookkeeping?: boolean };
   workspaces: string[];
+  shell_allow?: string[];
+  approve_writes?: boolean;
+  save?: "always" | "ask" | "never" | null;
+  mcp_servers?: Record<string, McpServerConfig>;
   project: string | null; // the project this setup belongs to, if any
+  builtin?: boolean;
   defaults: ThreadOptions;
+};
+
+export type SaveRecipePayload = {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  tools: { files: boolean; shell: boolean; web: boolean; bookkeeping: boolean };
+  workspaces: string[];
+  shell_allow: string[];
+  approve_writes: boolean;
+  save: "always" | "ask" | "never" | null;
+  mcp_servers: Record<string, McpServerConfig>;
 };
 
 /** A folder of code agents work on, with its place in the brain and the state of its code map. */
@@ -269,6 +301,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   recipes: () => request<Recipe[]>("/api/recipes"),
+  saveRecipe: (recipe: SaveRecipePayload) =>
+    request<Recipe>("/api/recipes", { method: "POST", body: JSON.stringify(recipe) }),
+  deleteRecipe: (id: string) => request<{ removed: boolean }>(`/api/recipes/${id}`, { method: "DELETE" }),
   providers: () => request<ProviderInfo[]>("/api/providers"),
   threads: () => request<Thread[]>("/api/threads"),
   thread: (id: string) =>

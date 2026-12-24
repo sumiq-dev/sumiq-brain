@@ -386,7 +386,8 @@ Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (
 
 The harness is where you chat with agents. It's a FastAPI backend (`brain harness`) and a terminal client (`brain chat`); a Next.js web UI follows.
 
-- **Recipes** are saved agent setups: instructions, provider/model, tools (`files`, `shell`, `web`), workspace folders, a shell allowlist, and write approval. YAML files live in `<config dir>/recipes/`, and `standard` is built in. **Every agent has full brain access.** Recipes only govern access outside the brain.
+- **Recipes** are saved agent setups: instructions, provider/model, tools (`files`, `shell`, `web`, `bookkeeping`), workspace folders, a shell allowlist, write approval, and optional external **MCP servers** (`mcp_servers`, stdio or Streamable HTTP via `aibrain/harness/mcp_client.py`). YAML files live in `<config dir>/recipes/`, `standard` is built in, and recipes can be created, edited, or deleted from the web UI (`Agents & MCP`, `POST/DELETE /api/recipes`). **Every agent has full brain access.** Recipes only govern access outside the brain.
+  - **Deterministic bookkeeping ledger** (`aibrain/ledger.py`): recipes with `tools.bookkeeping: true` gain `ledger_record`, `ledger_query`, and `ledger_delete`, backed by a portable git-versioned CSV inside the vault (`areas/bookkeeping/ledger.csv`) with exact `Decimal` net/VAT/gross math, duplicate invoice/source protection, and full `privacy.local_only_paths` enforcement.
 - **Toolbox:** one tool system for all model routes.
   - **Brain tools:** all of them.
   - **File tools:** limited to the workspaces. Symlinks can't escape, and secret files are refused.
