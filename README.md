@@ -158,6 +158,13 @@ same note in the Brain view. The address keeps the open note, so a reload comes 
 with the same extractors as the inbox, so every model gets their text; long ones are read in slices.
 Images (PNG, JPEG, GIF, WebP, up to 5 MB) go to the model as images, which needs a model that can see.
 In the conversation an image is shown small; a click opens it whole.
+
+**Long chats & fast search.** API chat engines (`anthropic` and `openai`/Ollama) keep history
+append-only for prompt caching until the conversation nears the model's context budget (default 160k for
+Claude API, 100k for OpenAI, 32k for local servers; override with `context_tokens`), then automatically
+compact older tool outputs and turns without breaking tool-call pairs. Vault scans are incremental by
+file stat signature, and fallback search uses a rebuildable SQLite FTS5 index in `.brain/cache/search.sqlite`
+with Porter stemming, diacritic folding, BM25 ranking, and folder paths in hits.
 Attached files stay with the conversation, outside the brain, until you ask the agent to keep one
 ("file this in my brain").
 

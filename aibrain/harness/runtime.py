@@ -33,8 +33,9 @@ summaries. You have full read and write access to it through the brain tools.
 
 Using the brain:
 - When a question may depend on the user's projects, past decisions, people or documents, look it
-  up before answering: pick the right folder from the map below, read_index, then read_note.
-  Use search only when navigating doesn't find it.
+  up before answering: pick the 1–3 most likely folders from the map below, call read_index on them
+  (in parallel when several fit), read their child summaries, then read_note for what you need.
+  Only use search after checking the plausible folder index(es) and hitting a dead end.
 - When the user asks you to remember or record something, write it into the brain. Call the
   `conventions` tool once before your first write and follow it.
 - Cite notes you relied on as [[note-name]].
@@ -121,7 +122,7 @@ class Transcript:
         if kind == "text":
             self._text.append(event["delta"])
             return
-        if kind in ("tool_call", "tool_result", "error"):
+        if kind in ("tool_call", "tool_result", "error", "notice"):
             self.flush()
             data = {k: v for k, v in event.items() if k not in ("type", "seq")}
             self.items.append((kind, data))

@@ -125,6 +125,7 @@ class AgentSpec:
     max_turns: int = 40
     max_tokens: int = 16000
     timeout: int = 900  # seconds, for CLI providers
+    context_tokens: int | None = None  # optional context window budget for API chat compaction
 
 
 @dataclass
@@ -198,4 +199,5 @@ class Settings:
             role=role, provider=self.providers[name], model=spec.get("model"), effort=spec.get("effort"),
             max_turns=int(spec.get("max_turns", 40)), max_tokens=int(spec.get("max_tokens", 16000)),
             timeout=int(spec.get("timeout", 900)),
+            context_tokens=int(spec["context_tokens"]) if spec.get("context_tokens") else None,
         )

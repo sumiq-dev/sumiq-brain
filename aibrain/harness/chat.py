@@ -25,6 +25,7 @@ from ..engines import (
     agy_model_args,
     agy_settings,
 )
+from .compaction import compact_history, context_budget
 from .options import agy_catalog
 from ..mcp_server import McpServer
 from ..settings import AgentSpec
@@ -168,10 +169,16 @@ class AnthropicChat(ChatEngine):
         history.append({"role": "user", "content": user_text if not images else [
             *({"type": "image", "source": {"type": "base64", "media_type": i["mime"], "data": i["data"]}}
               for i in images), {"type": "text", "text": user_text}]})
+        budget = context_budget(self.spec)
         usage: dict = {}
         for _ in range(self.spec.max_turns):
             if self.cancel.is_set():
                 return TurnResult("cancelled", usage, model)
+            comp = compact_history(history, kind="anthropic", system=system, tools=tools, budget=budget)
+            if comp.compacted:
+                state["compactions"] = state.get("compactions", 0) + 1
+                self.emit({"type": "notice",
+                           "text": f"Compacted earlier conversation context (~{comp.before_tokens:,} → ~{comp.after_tokens:,} tokens)."})
             try:
                 stream_cm = (client.beta.messages.stream(**request, messages=history, betas=[FALLBACK_BETA],
                                                          fallbacks="default")
@@ -238,10 +245,16 @@ class OpenAIChat(ChatEngine):
             {"type": "text", "text": user_text},
             *({"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}} for i in images)]})
         extra = dict(opts.get("extra_body") or {})
+        budget = context_budget(self.spec)
         usage: dict = {}
         for _ in range(self.spec.max_turns):
             if self.cancel.is_set():
                 return TurnResult("cancelled", usage, self.spec.model)
+            comp = compact_history(history, kind="openai", system=system, tools=tools, budget=budget)
+            if comp.compacted:
+                state["compactions"] = state.get("compactions", 0) + 1
+                self.emit({"type": "notice",
+                           "text": f"Compacted earlier conversation context (~{comp.before_tokens:,} → ~{comp.after_tokens:,} tokens)."})
             kwargs = {"model": self.spec.model, "messages": [{"role": "system", "content": system}, *history],
                       "tools": tools, "stream": True}
             if not opts.get("base_url"):

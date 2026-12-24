@@ -206,7 +206,7 @@ The `sha256` is used for deduplication. The same file dropped twice is detected 
 | --- | --- | --- |
 | Vault store | Read/write notes, parse frontmatter, resolve wikilinks, rebuild indexes, enforce conventions | Python, `python-frontmatter`, `ruamel.yaml` |
 | Extractors | File → text, no LLM | Own parsers for docx/pptx/xlsx/HTML (stdlib), pypdf for PDF, local Tesseract + Poppler (`pdftoppm`) OCR for images and scanned PDF pages; audio later |
-| Fallback search | Full-text search when navigation fails | ripgrep over markdown; optional SQLite FTS5 in `.brain/cache/` |
+| Fallback search | Full-text search when navigation fails | SQLite FTS5 in `.brain/cache/search.sqlite` (Porter + diacritic folding + BM25, incrementally synced; in-memory fallback) |
 | Tool layer | Exposes vault tools to agents and external clients | Own MCP server: stdio + Streamable HTTP with bearer auth (no SDK) |
 | Agent runtime | Runs agent loops with tools, budgets, logging | Own thin loop over the provider layer |
 | LLM provider layer | Engines per provider kind, per-agent model choice | See §9 |
@@ -409,9 +409,9 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
 - **Sources:** web tools report the pages behind their results (`sources` on the `tool_result` event: pages read and search results). The toolbox's tools, Anthropic's server tools and Claude Code's built-in tools all do; Codex reports only the query. The UI lists them under the answer.
 - **Attachments:** files are uploaded first (`POST /api/uploads`, the raw file as the body) and sent with a message by id. They live with the harness data (`uploads/<id>/`), outside the brain. Text is extracted with the inbox extractors and put in front of the message (the first 40,000 characters; the rest through `read_attachment`). Images are passed as images: content blocks for the Claude and OpenAI-compatible APIs, a stream-json user message for Claude Code, `--image` for Codex. The upload folders of a conversation are import roots, so the agent can file an attachment with `add_source`.
 - **Approvals:** a risky call blocks until the user decides in the UI or terminal (15-minute timeout, then denied).
-- **Chat engines** stream one turn each and keep the provider's conversation state append-only, so prompt caching keeps working:
-  - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback.
-  - **OpenAI-compatible:** our own loop.
+- **Chat engines** stream one turn each and keep the provider's conversation state append-only while under budget, so prompt caching keeps working:
+  - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback and automatic context compaction (`aibrain/harness/compaction.py`, configurable via `context_tokens`).
+  - **OpenAI-compatible:** our own loop with automatic context compaction (`aibrain/harness/compaction.py`; defaults to 32k tokens for local `base_url` servers and 100k for cloud OpenAI unless `context_tokens` is set).
   - **Claude subscription:** one Claude Code session per thread, resumed every turn. Built-in tools are off except web search and fetch. The toolbox is reached through a short-lived loopback MCP endpoint, so approvals work the same way.
   - **ChatGPT subscription (Codex):** one Codex session per thread (`codex exec` / `codex exec resume`).
     - Its shell, exec, JavaScript, browser, computer-use and sub-agent tools are disabled, and it runs in a read-only sandbox. Tested: it can neither read nor write files on its own.

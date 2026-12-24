@@ -214,8 +214,10 @@ def _search(vault, args, ctx):
         return "no results"
     out = []
     for h in hits:
+        folder = vault.parent(h.path)
+        loc = f" (in {folder}/)" if folder != "." else ""
         where = " (in source text)" if h.in_source_text else ""
-        out.append(f"- {vault.link_for(h.path)} — {h.summary}{where}\n  {h.snippet}")
+        out.append(f"- {vault.link_for(h.path)}{loc} — {h.summary}{where}\n  {h.snippet}")
     return "\n".join(out)
 
 

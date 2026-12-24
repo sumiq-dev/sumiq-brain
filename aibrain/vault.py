@@ -100,6 +100,7 @@ class Vault:
         self.git = GitStore(self.root)
         self._entries: dict[str, Entry] = {}
         self._names: dict[str, set[str]] = {}
+        self._stats: dict[str, tuple[int, int, int]] = {}  # rel -> (mtime_ns, size, ino)
         self._scanned_at = 0.0
         self._lock = threading.RLock()
         self._tx: Transaction | None = None
@@ -141,22 +142,63 @@ class Vault:
 
     # --------------------------------------------------------------- registry
 
-    def scan(self) -> None:
-        """(Re)build the in-memory registry of notes, names and links."""
+    def _walk_markdown(self, include_content: bool = False):
+        """Yield (rel, full_path, (mtime_ns, size, ino)) for every vault markdown file."""
+        stack: list[tuple[Path, str]] = [(self.root, "")]
+        while stack:
+            dirpath, prefix = stack.pop()
+            try:
+                with os.scandir(dirpath) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                continue
+            subdirs: list[tuple[Path, str]] = []
+            for de in entries:
+                name = de.name
+                if name.startswith("."):
+                    continue
+                rel = f"{prefix}/{name}" if prefix else name
+                try:
+                    is_dir = de.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir:
+                    if rel == INBOX or not in_inbox(f"{rel}/x"):
+                        subdirs.append((Path(de.path), rel))
+                    continue
+                if not name.endswith(".md"):
+                    continue
+                if not include_content and name[:-3] in CONTENT_STEMS:
+                    continue
+                if in_inbox(rel):
+                    continue
+                try:
+                    st = de.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                yield rel, Path(de.path), (st.st_mtime_ns, st.st_size, st.st_ino)
+            stack.extend(reversed(subdirs))
+
+    def scan(self, full: bool = False) -> None:
+        """Incrementally update the in-memory registry of notes, names and links.
+        Unchanged files (matching mtime_ns, size and inode) are not re-read or re-parsed.
+        Pass `full=True` to force re-reading every note."""
         with self._lock:
-            self._entries.clear()
-            self._names.clear()
-            for dirpath, dirnames, filenames in os.walk(self.root):
-                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-                for fn in filenames:
-                    if fn.endswith(".md") and fn[:-3] not in CONTENT_STEMS:
-                        rel = (Path(dirpath) / fn).relative_to(self.root).as_posix()
-                        if in_inbox(rel):
-                            continue
-                        try:
-                            self._register(rel, (Path(dirpath) / fn).read_text(encoding="utf-8"))
-                        except OSError:
-                            continue
+            if full:
+                self._entries.clear()
+                self._names.clear()
+                self._stats.clear()
+            seen: set[str] = set()
+            for rel, path, sig in self._walk_markdown(include_content=False):
+                seen.add(rel)
+                if not full and rel in self._entries and self._stats.get(rel) == sig:
+                    continue
+                try:
+                    self._register(rel, path.read_text(encoding="utf-8"), sig)
+                except OSError:
+                    continue
+            for rel in [r for r in self._entries if r not in seen]:
+                self._unregister(rel)
             self._scanned_at = time.monotonic()
 
     def _fresh(self, force: bool = False) -> None:
@@ -164,7 +206,7 @@ class Vault:
         if self._tx is None and (force or time.monotonic() - self._scanned_at > RESCAN_SECONDS):
             self.scan()
 
-    def _register(self, rel: str, text: str) -> None:
+    def _register(self, rel: str, text: str, sig: tuple[int, int, int] | None = None) -> None:
         self._unregister(rel)
         try:
             doc = md.parse(text)
@@ -172,11 +214,14 @@ class Vault:
         except md.FormatError as e:
             entry = Entry(rel, error=str(e))
         self._entries[rel] = entry
+        if sig is not None:
+            self._stats[rel] = sig
         stem = PurePosixPath(rel).stem
         if stem not in RESERVED_STEMS:
             self._names.setdefault(stem.lower(), set()).add(rel)
 
     def _unregister(self, rel: str) -> None:
+        self._stats.pop(rel, None)
         if self._entries.pop(rel, None) is not None:
             stem = PurePosixPath(rel).stem.lower()
             paths = self._names.get(stem)
@@ -287,7 +332,12 @@ class Vault:
         tmp.write_bytes(data)
         os.replace(tmp, p)
         if rel.endswith(".md") and PurePosixPath(rel).stem not in CONTENT_STEMS and not in_inbox(rel):
-            self._register(rel, data.decode("utf-8"))
+            try:
+                st = p.stat()
+                sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+            except OSError:
+                sig = None
+            self._register(rel, data.decode("utf-8"), sig)
 
     def _write(self, rel: str, text: str) -> None:
         self._write_bytes(rel, text.encode("utf-8"))
@@ -352,7 +402,7 @@ class Vault:
         for rel in reversed(tx.new_dirs):
             with contextlib.suppress(OSError):
                 self.abs(rel).rmdir()
-        self.scan()
+        self.scan(full=True)
 
     def _finish(self, tx: Transaction) -> None:
         if not tx.changed:
