@@ -303,6 +303,9 @@ select option, select optgroup { background: var(--surface); color: var(--ink); 
 .mcp-section { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--hairline); padding-top: 12px; }
 .mcp-row { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--paper-2); }
 .mcp-foot { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--ink-2); }
+.connector-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 12px; }
+.connector-downloads a { text-decoration: none; }
+.connector-note { flex-basis: 100%; font-size: 12.5px; }
 .badge { font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 999px; background: var(--fill-active); color: var(--ink-2); }
 
 /* a conversation that was just left: saved, or the question whether to save it */

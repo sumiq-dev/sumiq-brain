@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   Item,
+  PairingRequest,
   ProviderInfo,
   Recipe,
   runEvents,
@@ -127,6 +128,7 @@ export default function App() {
   const [showAccounts, setShowAccounts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showRecipes, setShowRecipes] = useState(false);
+  const [pairPrompt, setPairPrompt] = useState<PairingRequest | null>(null);
   const [view, setView] = useState<"chat" | "brain">("chat");
   const [menu, setMenu] = useState(false); // phones: the list of conversations, opened from the top bar
   // The note open beside the chat is the last of these; the ones before it are where "Back" goes.
@@ -156,6 +158,16 @@ export default function App() {
       if (params.get("view") === "brain") setView("brain");
       const n = params.get("note");
       if (n) setNotes([n]);
+      const pairId = params.get("pair");
+      if (pairId) {
+        api
+          .connectorRequests()
+          .then((reqs) => {
+            const hit = reqs.find((r) => r.id === pairId);
+            if (hit) setPairPrompt(hit);
+          })
+          .catch(() => {});
+      }
       setReady(true);
     } catch (e) {
       fail(e);
@@ -607,6 +619,47 @@ export default function App() {
               />
             )}
           </header>
+
+          {pairPrompt && (
+            <div className="save-offer" role="status">
+              <span className="save-offer-text">
+                Allow computer <strong>{pairPrompt.name}</strong>
+                {pairPrompt.system ? ` (${pairPrompt.system})` : ""} to connect to AI Brain?
+              </span>
+              <button
+                className="btn small primary"
+                onClick={async () => {
+                  try {
+                    await api.approveConnectorRequest(pairPrompt.id);
+                    setPairPrompt(null);
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete("pair");
+                    window.history.replaceState(null, "", url);
+                  } catch (e) {
+                    fail(e);
+                  }
+                }}
+              >
+                Allow
+              </button>
+              <button
+                className="btn small"
+                onClick={async () => {
+                  try {
+                    await api.denyConnectorRequest(pairPrompt.id);
+                  } catch {
+                    // ignore if already expired
+                  }
+                  setPairPrompt(null);
+                  const url = new URL(window.location.href);
+                  url.searchParams.delete("pair");
+                  window.history.replaceState(null, "", url);
+                }}
+              >
+                Deny
+              </button>
+            </div>
+          )}
 
           {offer && offered && (
             <div className="save-offer" role="status">

@@ -60,6 +60,17 @@ class Pairing(BaseModel):
     version: int = 0
 
 
+class PairRequest(BaseModel):
+    name: str = ""
+    system: str = ""
+    version: int = 0
+
+
+class PairClaim(BaseModel):
+    request_id: str
+    secret: str
+
+
 class Poll(BaseModel):
     version: int = 0
     machine: dict | None = None
@@ -190,6 +201,66 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
     def connector_code():
         return connectors.new_code()
 
+    @app.get("/api/connectors/requests", dependencies=api)
+    def connector_requests():
+        return connectors.pending_requests()
+
+    @app.post("/api/connectors/requests/{rid}/approve", dependencies=api)
+    def approve_connector_request(rid: str):
+        try:
+            return connectors.approve_request(rid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+
+    @app.post("/api/connectors/requests/{rid}/deny", dependencies=api)
+    def deny_connector_request(rid: str):
+        try:
+            connectors.deny_request(rid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return {"denied": True}
+
+    CONNECTOR_BINARIES = (
+        ("linux", "Linux", "sumiq-brain-connector-linux"),
+        ("macos", "macOS", "sumiq-brain-connector-macos"),
+        ("windows", "Windows", "sumiq-brain-connector-windows.exe"),
+    )
+
+    def _downloads_dir() -> Path | None:
+        raw = os.environ.get("BRAIN_DOWNLOADS_DIR")
+        if raw:
+            p = Path(raw).expanduser()
+            return p if p.is_dir() else None
+        default = Path(__file__).resolve().parents[2] / "dist"
+        return default if default.is_dir() else None
+
+    @app.get("/api/connectors/downloads", dependencies=api)
+    def connector_downloads():
+        ddir = _downloads_dir()
+        conf = runtime.settings.extras.get("connector") or {}
+        base = (str(conf.get("downloads_url") or "").rstrip("/") if isinstance(conf, dict) else "") \
+            or "https://github.com/sumiq-dev/sumiq-brain/releases/latest/download"
+        items = []
+        for os_key, label, filename in CONNECTOR_BINARIES:
+            local_file = (ddir / filename) if ddir else None
+            is_local = bool(local_file and local_file.is_file())
+            items.append({
+                "os": os_key,
+                "label": label,
+                "filename": filename,
+                "url": f"/api/connectors/download/{filename}" if is_local else f"{base}/{filename}",
+                "local": is_local,
+            })
+        return {"items": items}
+
+    @app.get("/api/connectors/download/{filename}", dependencies=api)
+    def connector_download_file(filename: str):
+        allowed = {fn for _, _, fn in CONNECTOR_BINARIES}
+        ddir = _downloads_dir()
+        if filename not in allowed or ddir is None or not (ddir / filename).is_file():
+            raise HTTPException(404, "connector binary not bundled on this server")
+        return FileResponse(ddir / filename, filename=filename, media_type="application/octet-stream")
+
     @app.delete("/api/connectors/{cid}", dependencies=api)
     def remove_connector(cid: str):
         try:
@@ -213,6 +284,21 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         speaks(body.version)
         try:
             return connectors.pair(body.code, body.name, body.system)
+        except ConnectorError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/connector/request")
+    def connector_request(body: PairRequest):
+        speaks(body.version)
+        try:
+            return connectors.request_pair(body.name, body.system)
+        except ConnectorError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/connector/claim")
+    def connector_claim(body: PairClaim):
+        try:
+            return connectors.claim_request(body.request_id, body.secret)
         except ConnectorError as e:
             raise HTTPException(400, str(e))
 

@@ -23,6 +23,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 from .autostart import UNPAIRED, AutostartError, disable, enable, status
@@ -92,6 +93,37 @@ def pair(url: str, code: str, name: str | None = None) -> dict:
     return config
 
 
+def pair_browser(url: str, name: str | None = None, *, send=post, open_browser=webbrowser.open,
+                 stop: threading.Event | None = None, poll_interval: float = 1.5,
+                 timeout: float = 600.0, log=None) -> dict:
+    """One-click pairing in the browser ('Allow this computer?'): no code to copy or paste."""
+    base = url.rstrip("/")
+    log = log or (lambda m: print(m, file=sys.stderr, flush=True))
+    req = send(base, "/api/connector/request", {"name": name or platform.node() or "A computer",
+                                                "system": platform.system(), "version": VERSION})
+    rid, secret = req["request_id"], req["secret"]
+    approve_url = f"{base}/?pair={rid}"
+    log(f"Open {approve_url} in your browser and click Allow to connect this computer.")
+    try:
+        open_browser(approve_url)
+    except Exception:
+        pass
+    waiter = stop or threading.Event()
+    waited = 0.0
+    while waited < timeout and not waiter.is_set():
+        ans = send(base, "/api/connector/claim", {"request_id": rid, "secret": secret})
+        st = ans.get("status")
+        if st == "approved":
+            config = {"url": base, "id": ans["id"], "name": ans["name"], "token": ans["token"]}
+            save_config(config)
+            return config
+        if st == "denied":
+            raise ConnectError("connection request was denied in the app")
+        waiter.wait(poll_interval)
+        waited += poll_interval
+    raise ConnectError("timed out waiting for approval in the browser")
+
+
 class Connector:
     def __init__(self, url: str, token: str, files: LocalFiles | None = None, send=post, log=None):
         self.url, self.token = url, token
@@ -156,7 +188,8 @@ class Connector:
         delay, connected = 0.5, False
         while not self.stop.is_set():
             try:
-                self.step()
+                # First poll after start/reconnect returns immediately so the app sees us online at once.
+                self.step(wait=0.0 if not connected else None)
                 if not connected:
                     self.log(f"connected to {self.url}")
                 connected, delay = True, 0.5
