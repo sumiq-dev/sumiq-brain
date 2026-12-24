@@ -2,13 +2,14 @@
 
 Two families:
 - API engines (anthropic, openai): our own agent loop; brain tools run in-process.
-- CLI engines (claude_code, codex): the official vendor CLI runs the loop with your
+- CLI engines (claude_code, codex, antigravity): the official vendor CLI runs the loop with your
   subscription sign-in, and reaches the brain tools through our MCP server.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,83 @@ from .vault import Vault, VaultError
 FALLBACK_MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_AGY_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_AGY_SLUG_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)(?:\t+|\s{2,})(.+)$")
+_AGY_EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
+_AGY_EFFORT_LABEL_RE = re.compile(r"\s*\((Low|Medium|High|XHigh|Max)\)\s*$")
+
+
+def parse_agy_models(output: str) -> tuple[list[dict], dict[tuple[str, str | None], str]]:
+    """Parse `agy models` output into grouped picker entries and a (model_id, effort) -> exact slug map.
+
+    `agy models` lists each model+effort variant as its own slug (e.g. `gemini-4-neon-high` /
+    `Gemini Neon (High)`). Grouping them gives one entry per model with selectable thinking levels,
+    with the first listed variant as that model's default."""
+    grouped: dict[str, dict] = {}
+    order: list[str] = []
+    slug_map: dict[tuple[str, str | None], str] = {}
+    for raw in output.splitlines():
+        line = _AGY_ANSI_RE.sub("", raw.rsplit("\r", 1)[-1]).strip()
+        m = _AGY_SLUG_RE.match(line)
+        if not m:
+            continue
+        slug, label = m.group(1), m.group(2).strip()
+        em = _AGY_EFFORT_SUFFIX_RE.search(slug)
+        lm = _AGY_EFFORT_LABEL_RE.search(label)
+        if em and lm and em.group(1) == lm.group(1).lower():
+            base = slug[:em.start()]
+            base_label = label[:lm.start()].strip()
+            effort = em.group(1)
+            entry = grouped.get(base)
+            if entry is None:
+                entry = {"id": base, "label": base_label, "efforts": []}
+                grouped[base] = entry
+                order.append(base)
+                slug_map[(base, None)] = slug  # first variant listed by `agy models` is the default
+            if effort not in entry["efforts"]:
+                entry["efforts"].append(effort)
+            slug_map[(base, effort)] = slug
+            slug_map[(slug, None)] = slug
+            slug_map[(slug, effort)] = slug
+        else:
+            if slug not in grouped:
+                grouped[slug] = {"id": slug, "label": label, "efforts": []}
+                order.append(slug)
+            slug_map[(slug, None)] = slug
+    models = []
+    for key in order:
+        entry = grouped[key]
+        entry["efforts"] = sorted(entry["efforts"], key=AGY_EFFORTS.index)
+        models.append(entry)
+    return models, slug_map
+
+
+def agy_settings(cwd: Path, mcp_name: str) -> dict:
+    """Session-only settings for `agy --settings`: deny built-in shell, file writes and URL tools,
+    allow only our MCP server plus Antigravity's own MCP schema cache folder."""
+    mcp_cache = str(Path.home() / ".gemini" / "antigravity-cli" / "mcp")
+    return {
+        "trustedWorkspaces": [str(cwd)],
+        "permissions": {
+            "deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)"],
+            "allow": [f"mcp({mcp_name}/*)", f"read_file({mcp_cache})"],
+        },
+    }
+
+
+def agy_model_args(model: str | None, effort: str | None,
+                   slug_map: dict[tuple[str, str | None], str] | None = None) -> list[str]:
+    """Turn (model, effort) into `--model` / `--effort` flags for `agy`."""
+    if not model:
+        return ["--effort", effort] if effort else []
+    slug_map = slug_map or {}
+    exact = slug_map.get((model, effort)) or slug_map.get((model, None))
+    if exact:
+        return ["--model", exact]
+    if effort and not _AGY_EFFORT_SUFFIX_RE.search(model):
+        return ["--model", model, "--effort", effort]
+    return ["--model", model]
 
 
 @dataclass
@@ -34,6 +112,7 @@ class Task:
     tools: list[str]      # brain tools this task may use
     job: str = ""         # what it is working on, recorded with every change it makes (see tools.Context)
     trace: str = ""       # a file the read tools write every step to (see misses.Trail)
+    blocked_paths: list[str] = field(default_factory=list)  # privacy.local_only_paths for cloud providers
 
 
 @dataclass
@@ -63,7 +142,8 @@ class ToolRunner:
     def __init__(self, vault: Vault, task: Task, import_roots: list[Path]):
         self.vault = vault
         self.allowed = set(task.tools)
-        self.ctx = Context(actor=f"agent:{task.role}", job=task.job, import_roots=import_roots)
+        self.ctx = Context(actor=f"agent:{task.role}", job=task.job, import_roots=import_roots,
+                           blocked_paths=list(task.blocked_paths))
         self.ctx.trail.trace = Path(task.trace) if task.trace else None
         self.calls: list[str] = []
 
@@ -226,11 +306,13 @@ class CliEngine(Engine):
             args += ["--trace", task.trace]
         for root in self.import_roots:
             args += ["--import-root", str(root)]
+        for pat in task.blocked_paths:
+            args += ["--block-path", pat]
         return args
 
-    def _exec(self, cmd: list[str], prompt: str, cwd: str) -> subprocess.CompletedProcess:
+    def _exec(self, cmd: list[str], prompt: str, cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd,
+            return subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, env=env,
                                   timeout=self.spec.timeout)
         except subprocess.TimeoutExpired as e:
             raise EngineError(f"{self.binary} did not finish within {self.spec.timeout}s") from e
@@ -329,8 +411,90 @@ class CodexEngine(CliEngine):
         return Result(text, "error" if errors and not text else "done", 0, calls, usage)
 
 
+class AntigravityEngine(CliEngine):
+    """Gemini Neon, Carbon, Helium, Hydrogen and Orchestrator through the unmodified Antigravity
+    CLI (`agy`), signed in with your Google subscription. Built-in shell, file-write and URL tools
+    are denied via session settings; only the brain MCP server is allowed."""
+
+    binary = "agy"
+
+    def run(self, task: Task) -> Result:
+        cli = self._cli()
+        auth = subprocess.run([cli, "login", "--status"], capture_output=True, text=True, timeout=60)
+        if auth.returncode != 0:
+            raise EngineError("Antigravity is not signed in: sign in under Accounts (bottom left), or run "
+                              "`agy login --no-browser` (in Docker: `docker compose exec -u brain brain "
+                              "agy login --no-browser`)")
+        slug_map = {}
+        if self.spec.model:
+            try:
+                listed = subprocess.run([cli, "models"], capture_output=True, text=True, timeout=30)
+                if listed.returncode == 0:
+                    _, slug_map = parse_agy_models(listed.stdout)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        with tempfile.TemporaryDirectory(prefix="brain-agy-") as cwd:
+            root = Path(cwd)
+            agents_dir = root / ".agents"
+            agents_dir.mkdir()
+            (agents_dir / "mcp_config.json").write_text(json.dumps({
+                "mcpServers": {"brain": {"command": sys.executable, "args": self._serve_args(task),
+                                         "timeoutSeconds": 1200}},
+            }), encoding="utf-8")
+            settings_path = root / "_settings.json"
+            settings_path.write_text(json.dumps(agy_settings(root, "brain")), encoding="utf-8")
+            cmd = [cli, "--no-server", "--disable-slash-commands", "--settings", str(settings_path),
+                   "--input-format", "stream-json", "--output-format", "stream-json",
+                   *agy_model_args(self.spec.model, self.spec.effort, slug_map)]
+            prompt = (f"{task.system}\n\nUse only the MCP tools from the 'brain' server.\n\n---\n\n{task.prompt}")
+            payload = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+            proc = self._exec(cmd, payload, cwd)
+
+        chunks, calls, errors = [], [], []
+        usage: dict = {}
+        model = self.spec.model or ""
+        status = "done"
+        final_text = ""
+        for line in proc.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            kind = event.get("event")
+            if kind == "init":
+                init = event.get("init") or {}
+                if init.get("model"):
+                    model = str(init["model"])
+            elif kind == "step_update":
+                step = event.get("step_update") or {}
+                if step.get("step_type") == "agent_response" and step.get("text_delta"):
+                    chunks.append(str(step["text_delta"]))
+                elif step.get("step_type") == "tool" and step.get("state") == "DONE":
+                    info = step.get("tool_info") or {}
+                    if step.get("tool_name") == "call_mcp_tool":
+                        params = info.get("parameters") or {}
+                        if params.get("ToolName"):
+                            calls.append(str(params["ToolName"]))
+            elif kind == "result":
+                res = event.get("result") or {}
+                if res.get("response"):
+                    final_text = str(res["response"])
+                u = res.get("usage") or {}
+                _add_usage(usage, input_tokens=u.get("input_tokens"), output_tokens=u.get("output_tokens"),
+                           cache_read_tokens=u.get("cache_read_tokens"))
+                if res.get("status") not in (None, "SUCCESS"):
+                    status = "error"
+                    if res.get("error"):
+                        errors.append(str(res["error"]))
+        text = (final_text or "".join(chunks)).strip()
+        if proc.returncode != 0 and not text:
+            detail = (errors[-1] if errors else (proc.stderr or proc.stdout).strip())[-500:]
+            raise EngineError(f"agy CLI failed (exit {proc.returncode}): {detail}")
+        return Result(text, status, 0, calls, usage, model=model)
+
+
 ENGINES = {"anthropic": AnthropicEngine, "openai": OpenAIEngine,
-           "claude_code": ClaudeCodeEngine, "codex": CodexEngine}
+           "claude_code": ClaudeCodeEngine, "codex": CodexEngine, "antigravity": AntigravityEngine}
 
 
 def engine_for(spec: AgentSpec, vault: Vault, import_roots: list[Path] | None = None) -> Engine:

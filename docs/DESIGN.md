@@ -205,8 +205,8 @@ The `sha256` is used for deduplication. The same file dropped twice is detected 
 | Component | Responsibility | Tech (proposed) |
 | --- | --- | --- |
 | Vault store | Read/write notes, parse frontmatter, resolve wikilinks, rebuild indexes, enforce conventions | Python, `python-frontmatter`, `ruamel.yaml` |
-| Extractors | File → text, no LLM | Own parsers for docx/pptx/xlsx/HTML (stdlib), pypdf for PDF; OCR and audio later |
-| Fallback search | Full-text search when navigation fails | ripgrep over markdown; optional SQLite FTS5 in `.brain/cache/` |
+| Extractors | File → text, no LLM | Own parsers for docx/pptx/xlsx/HTML (stdlib), pypdf for PDF, local Tesseract + Poppler (`pdftoppm`) OCR for images and scanned PDF pages; audio later |
+| Fallback search | Full-text search when navigation fails | SQLite FTS5 in `.brain/cache/search.sqlite` (Porter + diacritic folding + BM25, incrementally synced; in-memory fallback) |
 | Tool layer | Exposes vault tools to agents and external clients | Own MCP server: stdio + Streamable HTTP with bearer auth (no SDK) |
 | Agent runtime | Runs agent loops with tools, budgets, logging | Own thin loop over the provider layer |
 | LLM provider layer | Engines per provider kind, per-agent model choice | See §9 |
@@ -332,12 +332,13 @@ Conversation transcripts fall under the same `local_only_paths` rules when they 
 Every agent role gets its model from the platform settings. An **engine** runs one agent task on one kind of provider. There are two families:
 
 - **API engines** (`anthropic`, `openai`). Our own tool-use loop calls the vendor API through the official SDK and runs brain tools in-process. `openai` also covers every OpenAI-compatible server, so open-weight models (Ollama, vLLM, llama.cpp, LM Studio) and routers like OpenRouter work through it.
-- **CLI engines** (`claude_code`, `codex`). The official, unmodified vendor CLI runs the agent loop, signed in with your own subscription, and reaches the brain through our MCP server (`brain serve --tools …`). Built-in shell/file tools are disabled (Claude Code) or sandboxed read-only in an empty folder (Codex). The only way into the vault is the brain tools.
+- **CLI engines** (`claude_code`, `codex`, `antigravity`). The official, unmodified vendor CLI runs the agent loop, signed in with your own subscription, and reaches the brain through our MCP server (`brain serve --tools …`). Built-in shell/file tools are disabled (Claude Code), sandboxed read-only in an empty folder (Codex), or denied via session permissions (Antigravity). The only way into the vault is the brain tools.
 
 | Kind | Billing | Notes |
 | --- | --- | --- |
 | `claude_code` | Claude Pro/Max subscription (or API key) | Sign in via `claude` /login or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` |
 | `codex` | ChatGPT Plus/Pro subscription (or API key) | Sign in via `codex login --device-auth` |
+| `antigravity` | Google / Antigravity subscription | Sign in via Accounts (or `agy login --no-browser`); Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator |
 | `anthropic` | API key | Prompt caching on tools + system; server-side refusal fallback on models that support it |
 | `openai` | API key, or none for local servers | Chat Completions with function tools |
 
@@ -358,12 +359,12 @@ agents:
   librarian: { provider: anthropic, model: claude-opus-5-5, effort: medium }
 
 privacy:
-  local_only_paths: ["areas/health/**", "areas/finance/**"]   # planned: never sent to cloud providers
+  local_only_paths: ["areas/health/**", "areas/finance/**"]   # enforced: never sent to cloud providers
 ```
 
 Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (all tools), `librarian` (everything except `add_source`, files new sources) and `gardener` (read tools plus `create_folder`, `move_note`, `edit_note`; see §8.3).
 
-`local_only_paths` routes sensitive parts of the vault to local models only.
+`local_only_paths` is enforced in `aibrain/privacy.py`, `tools.py`, `search.py`, `vault.py` (`outline`), `librarian.py`, `gardener.py`, and `harness/runtime.py`: cloud providers cannot read, search, outline, or write matching paths; conversations that touch them cannot be switched to a cloud provider; and saved private conversations are tagged `local_only: true` so the librarian files them only with a local provider.
 
 ## 10. Safety, concurrency, privacy
 
@@ -408,15 +409,19 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
 - **Sources:** web tools report the pages behind their results (`sources` on the `tool_result` event: pages read and search results). The toolbox's tools, Anthropic's server tools and Claude Code's built-in tools all do; Codex reports only the query. The UI lists them under the answer.
 - **Attachments:** files are uploaded first (`POST /api/uploads`, the raw file as the body) and sent with a message by id. They live with the harness data (`uploads/<id>/`), outside the brain. Text is extracted with the inbox extractors and put in front of the message (the first 40,000 characters; the rest through `read_attachment`). Images are passed as images: content blocks for the Claude and OpenAI-compatible APIs, a stream-json user message for Claude Code, `--image` for Codex. The upload folders of a conversation are import roots, so the agent can file an attachment with `add_source`.
 - **Approvals:** a risky call blocks until the user decides in the UI or terminal (15-minute timeout, then denied).
-- **Chat engines** stream one turn each and keep the provider's conversation state append-only, so prompt caching keeps working:
-  - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback.
-  - **OpenAI-compatible:** our own loop.
+- **Chat engines** stream one turn each and keep the provider's conversation state append-only while under budget, so prompt caching keeps working:
+  - **Claude API:** our own loop, caching the system prompt, tools and the growing conversation, plus server-side refusal fallback and automatic context compaction (`aibrain/harness/compaction.py`, configurable via `context_tokens`).
+  - **OpenAI-compatible:** our own loop with automatic context compaction (`aibrain/harness/compaction.py`; defaults to 32k tokens for local `base_url` servers and 100k for cloud OpenAI unless `context_tokens` is set).
   - **Claude subscription:** one Claude Code session per thread, resumed every turn. Built-in tools are off except web search and fetch. The toolbox is reached through a short-lived loopback MCP endpoint, so approvals work the same way.
   - **ChatGPT subscription (Codex):** one Codex session per thread (`codex exec` / `codex exec resume`).
     - Its shell, exec, JavaScript, browser, computer-use and sub-agent tools are disabled, and it runs in a read-only sandbox. Tested: it can neither read nor write files on its own.
     - It reaches the toolbox through a stdio-to-HTTP bridge (`aibrain/harness/mcp_bridge.py`). Code mode stays on, because Codex calls MCP tools through it.
     - The model list and per-model thinking levels come from `codex debug models`.
     - Codex sends text per message rather than per token. Usage is reported as session totals, so per-turn usage is computed from the differences. The same applies to Claude Code.
+  - **Google Antigravity subscription (`agy` CLI):** one Antigravity conversation per thread (`agy --no-server --input-format stream-json --output-format stream-json`, resumed with `--conversation <id>`).
+    - Session-only permissions (`--settings`) deny `command(*)`, `write_file(*)`, `read_url(*)` and `execute_url(*)`, and allow only `mcp(harness/*)` plus Antigravity's MCP schema cache; workspace `.agents/mcp_config.json` points at the turn's HTTP MCP endpoint.
+    - The model list and per-model thinking levels come dynamically from `agy models` (grouped by base model + effort).
+    - Images are linked into `_attachments/` inside the session folder so `read_file` can inspect them.
 - **System prompt:** frozen per thread. It contains the brain map, the agent's capabilities, the recipe instructions and the date.
 - **Storage:** threads and items (user, assistant, tool_call, tool_result, usage) in SQLite (`~/.local/share/ai-brain/harness/harness.db`), outside the vault. A conversation enters the brain when the user saves it (§8.4).
 - **API:** threads, messages, an SSE event stream per run (replayable via `Last-Event-ID`), cancel, and approvals. It binds to 127.0.0.1 and requires `BRAIN_HARNESS_TOKEN` on any other address.

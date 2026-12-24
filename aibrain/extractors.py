@@ -1,14 +1,20 @@
 """Turn source files into plain text (markdown-ish, keeping headings, slides, pages and tables).
 
 Office formats (docx, pptx, xlsx) are zip archives of XML and are parsed with the standard
-library. PDFs use pypdf. OCR and audio transcription plug in here later.
+library. PDFs use pypdf, with local OCR fallback (pdftoppm + tesseract) for scanned pages.
+Images (PNG, JPEG, WebP, TIFF, BMP, GIF) are read locally with tesseract when installed.
 """
 
 from __future__ import annotations
 
 import mimetypes
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import zipfile
+from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -19,7 +25,11 @@ TEXT_EXTENSIONS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".cs",
     ".go", ".rs", ".rb", ".php", ".swift", ".lua", ".sh", ".sql", ".gd", ".shader",
 }
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
 MAX_SHEET_ROWS = 2000
+MAX_OCR_PAGES = 50
+MIN_PAGE_CHARS = 15  # PDF pages with fewer non-whitespace chars are treated as scanned images
+DEFAULT_OCR_LANGS = "eng+deu"
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -34,13 +44,15 @@ def guess_mime(path: Path) -> str:
 
 def extract_text(path: Path) -> str | None:
     """Return the file's text, or None if it has no extractable text (unsupported type,
-    scanned PDF without OCR, corrupt file)."""
+    scanned PDF without OCR available, corrupt file)."""
     ext = path.suffix.lower()
     handler = {".pdf": _pdf, ".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx,
                ".html": _html, ".htm": _html}.get(ext)
     try:
         if handler:
             text = handler(path)
+        elif ext in IMAGE_EXTENSIONS:
+            text = _ocr_image(path)
         elif ext in TEXT_EXTENSIONS or guess_mime(path).startswith("text/"):
             text = _read_text(path)
         else:
@@ -49,6 +61,74 @@ def extract_text(path: Path) -> str | None:
         return None
     text = re.sub(r"\n{3,}", "\n\n", text or "").strip()
     return text + "\n" if text else None
+
+
+# --------------------------------------------------------------------------- OCR
+
+@lru_cache(maxsize=4)
+def _installed_ocr_langs(binary: str) -> tuple[str, ...]:
+    try:
+        proc = subprocess.run([binary, "--list-langs"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    if proc.returncode != 0:
+        return ()
+    langs = []
+    for line in proc.stdout.splitlines()[1:]:
+        code = line.strip()
+        if code and code != "osd":
+            langs.append(code)
+    return tuple(langs)
+
+
+def _select_ocr_langs(binary: str) -> str | None:
+    installed = set(_installed_ocr_langs(binary))
+    if not installed:
+        return None
+    wanted = [x.strip() for x in (os.environ.get("BRAIN_OCR_LANGS") or DEFAULT_OCR_LANGS).split("+") if x.strip()]
+    chosen = [lang for lang in wanted if lang in installed]
+    if chosen:
+        return "+".join(chosen)
+    return "eng" if "eng" in installed else sorted(installed)[0]
+
+
+def _ocr_image(path: Path, timeout: int = 60) -> str | None:
+    """Run local Tesseract OCR on an image file. Returns None if Tesseract isn't installed or finds no text."""
+    binary = shutil.which("tesseract")
+    if not binary:
+        return None
+    langs = _select_ocr_langs(binary)
+    cmd = [binary, str(path), "stdout", "--psm", "3"]
+    if langs:
+        cmd += ["-l", langs]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    text = proc.stdout.strip()
+    return text or None
+
+
+def _ocr_pdf_page(path: Path, page_num: int) -> str | None:
+    """Render one scanned PDF page with pdftoppm and OCR it with Tesseract."""
+    pdftoppm = shutil.which("pdftoppm")
+    if not pdftoppm or not shutil.which("tesseract"):
+        return None
+    with tempfile.TemporaryDirectory(prefix="brain-ocr-") as td:
+        prefix = Path(td) / "page"
+        try:
+            proc = subprocess.run([pdftoppm, "-png", "-r", "250", "-f", str(page_num), "-l", str(page_num),
+                                   str(path), str(prefix)], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        images = sorted(Path(td).glob("page*.png"))
+        if not images:
+            return None
+        return _ocr_image(images[0])
 
 
 def _read_text(path: Path) -> str:
@@ -68,8 +148,14 @@ def _pdf(path: Path) -> str:
     if reader.is_encrypted and not reader.decrypt(""):
         return ""
     pages = []
+    ocr_used = 0
     for i, page in enumerate(reader.pages, 1):
         text = (page.extract_text() or "").strip()
+        if len(re.sub(r"\s+", "", text)) < MIN_PAGE_CHARS and ocr_used < MAX_OCR_PAGES:
+            ocr = _ocr_pdf_page(path, i)
+            if ocr:
+                text = ocr
+                ocr_used += 1
         if text:
             pages.append(f"## Page {i}\n\n{text}")
     return "\n\n".join(pages)
@@ -149,6 +235,19 @@ def _pptx(path: Path) -> str:
 
 # -------------------------------------------------------------------------- XLSX
 
+def _col_index(ref: str | None) -> int | None:
+    """Convert an Excel cell reference like 'C12' to a 0-based column index (2)."""
+    if not ref:
+        return None
+    m = re.match(r"^([A-Za-z]+)", ref)
+    if not m:
+        return None
+    idx = 0
+    for ch in m.group(1).upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
 def _xlsx(path: Path) -> str:
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
@@ -170,15 +269,27 @@ def _xlsx(path: Path) -> str:
         for name, target in sheets:
             rows = []
             for row in ET.fromstring(z.read(target)).iter(f"{S}row"):
-                cells = []
+                cells: list[str] = []
                 for c in row.iter(f"{S}c"):
+                    col = _col_index(c.get("r"))
+                    if col is not None and col > len(cells):
+                        cells.extend([""] * (col - len(cells)))
                     kind, v = c.get("t"), c.find(f"{S}v")
                     if kind == "s" and v is not None and v.text and v.text.isdigit() and int(v.text) < len(shared):
-                        cells.append(shared[int(v.text)])
+                        val = shared[int(v.text)]
                     elif kind == "inlineStr":
-                        cells.append("".join(t.text or "" for t in c.iter(f"{S}t")))
+                        val = "".join(t.text or "" for t in c.iter(f"{S}t"))
+                    elif kind == "b" and v is not None:
+                        val = "TRUE" if v.text == "1" else "FALSE"
                     else:
-                        cells.append(v.text if v is not None and v.text else "")
+                        val = v.text if v is not None and v.text else ""
+                    val = val.replace("|", "\\|").replace("\n", " ")
+                    if col is not None and col < len(cells):
+                        cells[col] = val
+                    else:
+                        cells.append(val)
+                while cells and cells[-1] == "":
+                    cells.pop()
                 if any(cells):
                     rows.append("| " + " | ".join(cells) + " |")
                 if len(rows) >= MAX_SHEET_ROWS:

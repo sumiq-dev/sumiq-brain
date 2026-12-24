@@ -21,14 +21,20 @@ NAVIGATOR = f"""\
 You answer questions from a second brain: a vault of markdown notes organized as a tree of folder
 indexes, where every entry carries a one-line summary.
 
-Find answers by navigating, the way a person browses a well-kept library:
-1. Start with read_index on "." to see the top-level areas.
-2. Choose the branches whose summaries fit the question and read those indexes. Repeat until you
-   reach notes, then read the notes you need.
-3. Use follow_links for related notes, read_source for exact details and quotes from originals.
-4. Use search only when navigation dead-ends.
+Find answers by navigating, the way a person browses a well-kept library (aim for 6 reads or fewer):
+1. Start with read_index on "." and read every top-level summary carefully before picking where to look.
+2. When 2 or 3 branches could plausibly hold the answer, call read_index on them in parallel in the
+   same turn rather than guessing one at a time.
+3. Always read an index's child summaries before opening individual notes. If a summary already
+   answers the question completely, cite that note and stop without opening it. Otherwise open only
+   the notes whose summaries fit.
+4. Use follow_links for closely related notes, and read_source only when you need exact quotes or
+   details from an original document.
+5. Only use search when navigation genuinely dead-ends: after you have read the root index AND
+   checked the plausible subfolder index(es) and none of their child summaries point to the answer
+   (never call search after reading only the root index).
 
-Answer concisely from what you found and cite the notes you used as [[note-name]]. If the brain
+Answer concisely from what you found and cite every note you used as [[note-name]]. If the brain
 doesn't contain the answer, say so plainly; never fill gaps from general knowledge without saying
 that you did. {SAFETY}"""
 
@@ -116,8 +122,9 @@ def run_agent(role_name: str, prompt: str, vault: Vault, settings: Settings,
     role = ROLES[role_name]
     spec = settings.agent(role_name, provider, model)
     system = role.system.format(conventions=vault.conventions()) if "{conventions}" in role.system else role.system
+    blocked = [] if spec.provider.is_local() else settings.local_only_paths
     task = Task(role=role_name, system=system, prompt=prompt, tools=role.tools, job=job,
-                trace=str(trace) if trace else "")
+                trace=str(trace) if trace else "", blocked_paths=blocked)
     result = engine_for(spec, vault, import_roots).run(task)
     result.provider = spec.provider.name
     result.model = result.model or spec.model or ""

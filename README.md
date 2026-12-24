@@ -47,24 +47,27 @@ Put the brain behind HTTPS (e.g. a reverse proxy) before exposing it to the inte
 
 ## Models: subscription, API or open-weight
 
-Agents get their model from `data/config/config.yaml`. Four provider kinds, mixable per agent:
+Agents get their model from `data/config/config.yaml`. Five provider kinds, mixable per agent:
 
 | Kind | What you pay with | How |
 | --- | --- | --- |
 | `claude_code` | Claude subscription (Pro/Max) | Official Claude Code CLI, signed in with your account |
 | `codex` | ChatGPT subscription (Plus/Pro) | Official Codex CLI, signed in with your account (its own shell tools are off; it uses the same approved tools as every agent) |
+| `antigravity` | Google / Antigravity subscription (Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator) | Official Antigravity CLI (`agy`), signed in with your Google account (built-in shell, file-write and URL tools are denied; it uses the same approved tools as every agent) |
 | `anthropic` | Anthropic API key | Direct API calls |
 | `openai` | OpenAI API key, or nothing for open-weight | OpenAI API or any compatible server: Ollama, vLLM, llama.cpp, LM Studio, OpenRouter |
 
 Sign in to a subscription once, in the web UI under **Accounts** (bottom left):
 - **Claude:** opens Anthropic's sign-in page; paste the code it shows back into the dialog.
 - **ChatGPT (Codex):** shows a one-time code; enter it on OpenAI's page, and the dialog notices when you're done.
+- **Antigravity:** opens Google's sign-in page; paste the authorization code (or callback URL) it shows back into the dialog.
 
 The CLIs keep the login in `./data/home`, and this app never stores credentials. The terminal still works too:
 
 ```bash
 docker compose exec -u brain brain claude                     # then /login
 docker compose exec -u brain brain codex login --device-auth
+docker compose exec -u brain brain agy login --no-browser     # Google sign-in
 ```
 
 For Claude without an interactive login, put a token from `claude setup-token` in `.env` as
@@ -87,7 +90,7 @@ existing notes rather than duplicating them, links people and projects, and keep
 
 | Supported now | Coming later |
 | --- | --- |
-| PDF (with text), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | OCR for scans, audio/video transcripts, images |
+| PDF (with text, plus local OCR fallback for scanned pages), images (PNG, JPEG, WebP, TIFF, BMP, GIF via local Tesseract OCR), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | Audio/video transcripts |
 
 Files without extractable text are stored and listed but not read yet. Files that can't be added at
 all move to `inbox/failed/` with an `.error.txt` explaining why. If the model provider is unavailable
@@ -109,6 +112,7 @@ override the settings for one call.
 - **Access:** every endpoint except `/health` needs the token. The web UI port is bound to localhost only.
 - **Container privileges:** the container starts as root just long enough to match your host user, then runs unprivileged. All Linux capabilities except those few are dropped, and `no-new-privileges` is set.
 - **Agents:** they can't leave their recipe's folders with file tools, can't fetch local or private network addresses, and need your approval for writes and commands. Shell commands still run as the container user, so review them before approving.
+- **Local-only paths (`privacy.local_only_paths`):** configure glob patterns such as `["areas/finance/**", "areas/health/**"]` in `data/config/config.yaml` to keep sensitive areas strictly on local models (Ollama / local OpenAI-compatible servers). Cloud providers cannot read, search, outline, or write matching paths, conversations that read them cannot be switched to a cloud provider, and saved private conversations are filed only by a local provider.
 - **What's in the image:** no npm and no pip, only the Node 24 runtime the CLIs need.
 - **CVE checks:** Trivy for the image, `pip-audit` and `npm audit` for dependencies. At the last scan there were no known high or critical vulnerabilities with an available fix; the remaining findings are Debian base packages with no fix published yet. Re-check with:
   ```bash
@@ -134,7 +138,7 @@ In the web UI, the controls under the message box change the current conversatio
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
-other models (local ones through Ollama, any OpenAI-compatible server) search through a private
+other models (Antigravity, local ones through Ollama, any OpenAI-compatible server) search through a private
 [SearXNG](https://docs.searxng.org) that Docker Compose starts next to the brain: no account, no key,
 and only the brain can reach it. The Web toggle switches search and page reading on or off for the
 conversation. Without Docker, point `web.searxng_url` in the settings (or `BRAIN_SEARXNG_URL`) at a
@@ -154,6 +158,13 @@ same note in the Brain view. The address keeps the open note, so a reload comes 
 with the same extractors as the inbox, so every model gets their text; long ones are read in slices.
 Images (PNG, JPEG, GIF, WebP, up to 5 MB) go to the model as images, which needs a model that can see.
 In the conversation an image is shown small; a click opens it whole.
+
+**Long chats & fast search.** API chat engines (`anthropic` and `openai`/Ollama) keep history
+append-only for prompt caching until the conversation nears the model's context budget (default 160k for
+Claude API, 100k for OpenAI, 32k for local servers; override with `context_tokens`), then automatically
+compact older tool outputs and turns without breaking tool-call pairs. Vault scans are incremental by
+file stat signature, and fallback search uses a rebuildable SQLite FTS5 index in `.brain/cache/search.sqlite`
+with Porter stemming, diacritic folding, BM25 ranking, and folder paths in hits.
 Attached files stay with the conversation, outside the brain, until you ask the agent to keep one
 ("file this in my brain").
 

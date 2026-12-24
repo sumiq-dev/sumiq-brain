@@ -12,11 +12,14 @@ from pathlib import Path
 
 import yaml
 
+from .privacy import is_local_url, normalize_pattern
+
 PROVIDER_KINDS = {
     "anthropic": "Claude via API key (Anthropic API)",
     "openai": "OpenAI API, or any OpenAI-compatible endpoint (Ollama, vLLM, llama.cpp, LM Studio, OpenRouter)",
     "claude_code": "Claude via your Claude subscription, through the official Claude Code CLI",
     "codex": "OpenAI models via your ChatGPT subscription, through the official Codex CLI",
+    "antigravity": "Gemini Neon, Carbon, Helium, Hydrogen and Orchestrator via your Google subscription, through the official Antigravity CLI",
 }
 
 TEMPLATE = """\
@@ -33,6 +36,11 @@ providers:
   # Sign in once inside the container: `codex login --device-auth`.
   chatgpt-subscription:
     kind: codex
+
+  # Google Antigravity subscription (Gemini Neon, Carbon, Helium, Hydrogen, Orchestrator):
+  # runs the official Antigravity CLI (`agy`). Sign in under Accounts, or `agy login --no-browser`.
+  antigravity-subscription:
+    kind: antigravity
 
   # Claude API, billed per token.
   anthropic:
@@ -78,6 +86,12 @@ agents:
 # projects:
 #   root: ~/repos              # where new and cloned projects are made
 #   roots: [~/work, ~/code]    # other folders whose subfolders can be added as projects
+
+# Paths in the vault that cloud providers may never read, search or write (local models only).
+# privacy:
+#   local_only_paths:
+#     - "areas/finance/**"
+#     - "areas/health/**"
 """
 
 
@@ -95,6 +109,12 @@ class Provider:
         env = self.options.get("api_key_env")
         return os.environ.get(env) if env else None
 
+    def is_local(self) -> bool:
+        """Whether requests to this provider stay on the local machine / private network."""
+        if "local" in self.options:
+            return bool(self.options["local"])
+        return self.kind == "openai" and is_local_url(self.options.get("base_url"))
+
 
 @dataclass
 class AgentSpec:
@@ -105,6 +125,7 @@ class AgentSpec:
     max_turns: int = 40
     max_tokens: int = 16000
     timeout: int = 900  # seconds, for CLI providers
+    context_tokens: int | None = None  # optional context window budget for API chat compaction
 
 
 @dataclass
@@ -113,6 +134,24 @@ class Settings:
     agents: dict[str, dict]
     path: Path | None = None
     extras: dict = field(default_factory=dict)  # other top-level sections, e.g. web
+
+    @property
+    def local_only_paths(self) -> list[str]:
+        """Vault-relative glob patterns restricted to local providers (`privacy.local_only_paths`)."""
+        privacy = self.extras.get("privacy") or {}
+        if not isinstance(privacy, dict):
+            raise SettingsError("privacy: must be a mapping (local_only_paths)")
+        raw = privacy.get("local_only_paths") or []
+        if not isinstance(raw, list):
+            raise SettingsError("privacy.local_only_paths must be a list of vault path patterns")
+        return [p for item in raw if (p := normalize_pattern(str(item)))]
+
+    def local_provider(self) -> str | None:
+        """First configured local provider name, if any (used to route private background filings)."""
+        for name, p in self.providers.items():
+            if p.is_local():
+                return name
+        return None
 
     @staticmethod
     def default_path() -> Path:
@@ -160,4 +199,5 @@ class Settings:
             role=role, provider=self.providers[name], model=spec.get("model"), effort=spec.get("effort"),
             max_turns=int(spec.get("max_turns", 40)), max_tokens=int(spec.get("max_tokens", 16000)),
             timeout=int(spec.get("timeout", 900)),
+            context_tokens=int(spec["context_tokens"]) if spec.get("context_tokens") else None,
         )
