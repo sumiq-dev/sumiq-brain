@@ -1,6 +1,7 @@
 """The connector: a user's machine does the file and command work for projects that lie on it."""
 
 import json
+import os
 import platform
 import stat
 import subprocess
@@ -312,7 +313,8 @@ def test_connect_command(app, tmp_path, monkeypatch, capsys):
     assert 'paired as "desk"' in err and f"sharing {tmp_path} with the app" in err and "not encrypted" not in err
     saved = json.loads(config.read_text())
     assert saved["url"] == "http://localhost:3000" and saved["name"] == "desk"
-    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
     assert ran == [("http://localhost:3000", saved["token"], [tmp_path.resolve()])]
 
     assert connector_module.main(None, None, None, []) == 0  # later: with what was saved, the shared folder too
@@ -371,8 +373,10 @@ def test_background_service_files(tmp_path, monkeypatch):
     assert "journalctl --user -u ai-brain-connector" in autostart.enable()
     unit = tmp_path / "config" / "systemd" / "user" / "ai-brain-connector.service"
     text = unit.read_text()
-    assert f'ExecStart="{sys.executable}" "-m" "aibrain.connector"' in text
-    assert f'Environment="BRAIN_CONNECTOR_CONFIG={tmp_path}/my config/connector.json"' in text
+    exe = sys.executable.replace("\\", "\\\\")
+    cfg = str(tmp_path / "my config" / "connector.json").replace("\\", "\\\\")
+    assert f'ExecStart="{exe}" "-m" "aibrain.connector"' in text
+    assert f'Environment="BRAIN_CONNECTOR_CONFIG={cfg}"' in text
     assert "Restart=always" in text and "RestartPreventExitStatus=3" in text and "WantedBy=default.target" in text
     assert calls == [("systemctl", "--user", "daemon-reload"),
                      ("systemctl", "--user", "enable", "--now", "ai-brain-connector.service"),

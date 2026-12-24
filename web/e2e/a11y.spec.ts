@@ -58,7 +58,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     test("the accounts dialog has no accessibility violations", async ({ page }) => {
       await open(page);
       const dialog = await openAccounts(page);
-      await expect(dialog.locator("section.account")).toHaveCount(3); // two subscriptions and GitHub
+      await expect(dialog.locator("section.account")).toHaveCount(4); // three subscriptions and GitHub
       await expectNoViolations(page);
     });
   });

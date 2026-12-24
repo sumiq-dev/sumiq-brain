@@ -13,9 +13,9 @@ import os
 import sys
 from pathlib import Path
 
-from .autostart import UNPAIRED, AutostartError, disable, enable
-from .connector import VERSION, ConnectError, Connector, config_path, load_config, pair, pair_browser, save_config
-from .harness.files import LocalFiles
+from aibrain.autostart import UNPAIRED, AutostartError, disable, enable
+from aibrain.connector import VERSION, ConnectError, Connector, config_path, load_config, pair, pair_browser, save_config
+from aibrain.harness.files import LocalFiles
 
 DEFAULT_APP_URL = "http://localhost:3000"
 
