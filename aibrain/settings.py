@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from .privacy import is_local_url, normalize_pattern
+
 PROVIDER_KINDS = {
     "anthropic": "Claude via API key (Anthropic API)",
     "openai": "OpenAI API, or any OpenAI-compatible endpoint (Ollama, vLLM, llama.cpp, LM Studio, OpenRouter)",
@@ -84,6 +86,12 @@ agents:
 # projects:
 #   root: ~/repos              # where new and cloned projects are made
 #   roots: [~/work, ~/code]    # other folders whose subfolders can be added as projects
+
+# Paths in the vault that cloud providers may never read, search or write (local models only).
+# privacy:
+#   local_only_paths:
+#     - "areas/finance/**"
+#     - "areas/health/**"
 """
 
 
@@ -100,6 +108,12 @@ class Provider:
     def api_key(self) -> str | None:
         env = self.options.get("api_key_env")
         return os.environ.get(env) if env else None
+
+    def is_local(self) -> bool:
+        """Whether requests to this provider stay on the local machine / private network."""
+        if "local" in self.options:
+            return bool(self.options["local"])
+        return self.kind == "openai" and is_local_url(self.options.get("base_url"))
 
 
 @dataclass
@@ -119,6 +133,24 @@ class Settings:
     agents: dict[str, dict]
     path: Path | None = None
     extras: dict = field(default_factory=dict)  # other top-level sections, e.g. web
+
+    @property
+    def local_only_paths(self) -> list[str]:
+        """Vault-relative glob patterns restricted to local providers (`privacy.local_only_paths`)."""
+        privacy = self.extras.get("privacy") or {}
+        if not isinstance(privacy, dict):
+            raise SettingsError("privacy: must be a mapping (local_only_paths)")
+        raw = privacy.get("local_only_paths") or []
+        if not isinstance(raw, list):
+            raise SettingsError("privacy.local_only_paths must be a list of vault path patterns")
+        return [p for item in raw if (p := normalize_pattern(str(item)))]
+
+    def local_provider(self) -> str | None:
+        """First configured local provider name, if any (used to route private background filings)."""
+        for name, p in self.providers.items():
+            if p.is_local():
+                return name
+        return None
 
     @staticmethod
     def default_path() -> Path:

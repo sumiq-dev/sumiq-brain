@@ -28,6 +28,7 @@ from typing import Callable
 from . import review
 from .agents import run_agent
 from .engines import EngineError
+from .privacy import is_local_only
 from .settings import Settings, SettingsError
 from .vault import INDEX, Vault, VaultError
 
@@ -135,10 +136,19 @@ class Gardener:
 
     # --------------------------------------------------------------------- run
 
+    def _blocked_paths(self) -> list[str]:
+        """Paths the gardener's configured provider may not see (non-empty for cloud providers)."""
+        try:
+            spec = self.settings.agent("gardener", self.provider, self.model)
+            return [] if spec.provider.is_local() else self.settings.local_only_paths
+        except SettingsError:
+            return self.settings.local_only_paths
+
     def survey(self) -> dict:
         """What a run would start from, without changing anything: the problems, which of them the agent
         would be asked to fix, which are left alone (and why), and the proposals."""
         tries = self._state()["tries"]
+        blocked = self._blocked_paths()
         with self.vault.lock:
             issues = self.vault.check()
             work, left = [], []
@@ -148,6 +158,8 @@ class Gardener:
                 reason = ""
                 if issue["kind"] not in AGENT_KINDS:
                     reason = "needs a person"
+                elif blocked and is_local_only(issue["path"], blocked):
+                    reason = "restricted to local models (privacy.local_only_paths)"
                 elif issue["kind"] == "oversized-index" and not _splittable(self.vault, issue["path"]):
                     reason = "its entries are folders, which can't be moved yet"
                 elif tries.get(_key(issue), 0) >= MAX_TRIES:
@@ -201,8 +213,9 @@ class Gardener:
     def _tend(self, run: str, work: list[dict]) -> str:
         """Have the agent fix the problems. Returns what it reported, or "failed: <why>"."""
         issues = "\n".join(f"- [{i['kind']}] {i['path']}: {i['message']}" for i in work)
+        blocked = self._blocked_paths()
         with self.vault.lock:
-            prompt = TASK.format(issues=issues, outline=self.vault.outline())
+            prompt = TASK.format(issues=issues, outline=self.vault.outline(blocked_paths=blocked))
         try:
             result = run_agent("gardener", prompt, self.vault, self.settings, self.provider, self.model,
                                job=job(run))

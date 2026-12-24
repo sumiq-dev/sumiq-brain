@@ -9,6 +9,7 @@ from typing import Callable
 
 from . import markdown as md
 from .misses import Trail
+from .privacy import is_local_only
 from .search import search
 from .vault import INDEX, Vault, VaultError
 
@@ -19,6 +20,23 @@ class Context:
     import_roots: list[Path] = field(default_factory=list)
     job: str = ""  # what the agent is working on, e.g. "filing <source>": recorded with each change it makes
     trail: Trail = field(default_factory=Trail)  # what it has come across, to notice finds that only search made
+    blocked_paths: list[str] = field(default_factory=list)     # cloud model: paths this agent may not access
+    local_only_paths: list[str] = field(default_factory=list)  # local model: paths whose access taints the thread
+    touched_local_only: bool = False                           # set when a local model reads/writes a private note
+
+    def is_blocked(self, rel: str, meta: dict | None = None) -> bool:
+        if not self.blocked_paths:
+            return False
+        if meta and meta.get("local_only"):
+            return True
+        return is_local_only(rel, self.blocked_paths)
+
+    def check_access(self, rel: str, meta: dict | None = None) -> None:
+        if self.is_blocked(rel, meta):
+            raise VaultError(f"'{rel}' is restricted to local models (privacy.local_only_paths); "
+                             "switch to a local model to access it")
+        if (meta and meta.get("local_only")) or (self.local_only_paths and is_local_only(rel, self.local_only_paths)):
+            self.touched_local_only = True
 
 
 @dataclass
@@ -84,6 +102,22 @@ def _conventions(vault, args, ctx):
     return vault.conventions() or "(no conventions file)"
 
 
+def _filter_index(vault: Vault, text: str, ctx: Context) -> str:
+    """Hide child entries pointing at local-only notes or folders from parent indexes shown to cloud models."""
+    if not ctx.blocked_paths:
+        return text
+    out = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("- "):
+            links = md.find_links(line)
+            if links:
+                target = vault.resolve_link(links[0].target)
+                if target and ctx.is_blocked(target, vault.entry(target).meta if target in vault._entries else None):
+                    continue
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 @tool("read_index",
       "Read a folder's index: its overview plus one line per child (subfolders and notes) with a summary. "
       "Start navigation with path '.' (the root) and drill down by following the child links.",
@@ -93,7 +127,9 @@ def _read_index(vault, args, ctx):
     rel = vault.resolve(args.get("path") or ".")
     if PurePosixPath(rel).name != INDEX:
         raise VaultError(f"'{args.get('path')}' is a note, not a folder; use read_note")
-    text = vault.read_text(rel)
+    ctx.check_access(rel)
+    ctx.check_access(vault.parent(rel))
+    text = _filter_index(vault, vault.read_text(rel), ctx)
     ctx.trail.opened(vault, ctx.actor, rel, index=True)
     return f"[{rel}]\n{text}"
 
@@ -105,6 +141,7 @@ def _read_index(vault, args, ctx):
       ["name"])
 def _read_note(vault, args, ctx):
     rel = vault.resolve(args["name"])
+    ctx.check_access(rel, vault.entry(rel).meta if rel in vault._entries else None)
     text = vault.read_text(rel)
     ctx.trail.opened(vault, ctx.actor, rel)
     if args.get("section"):
@@ -125,6 +162,8 @@ def _read_note(vault, args, ctx):
        "max_chars": {"type": "integer", "description": "Maximum characters to return (default 16000)"}},
       ["name"])
 def _read_source(vault, args, ctx):
+    rel = vault.resolve(args["name"])
+    ctx.check_access(rel, vault.entry(rel).meta if rel in vault._entries else None)
     r = vault.read_source(args["name"], int(args.get("start") or 0), int(args.get("max_chars") or 16000))
     ctx.trail.opened(vault, ctx.actor, r["path"])
     if not r.get("text"):
@@ -139,19 +178,21 @@ def _read_source(vault, args, ctx):
       ["name"])
 def _follow_links(vault, args, ctx):
     rel = vault.resolve(args["name"])
+    ctx.check_access(rel, vault.entry(rel).meta if rel in vault._entries else None)
     direction = args.get("direction") or "out"
     lines = []
     ctx.trail.opened(vault, ctx.actor, rel)
     if direction == "in":
-        ctx.trail.saw(vault.backlinks(rel))
-        for path in vault.backlinks(rel):
+        visible = [p for p in vault.backlinks(rel) if not ctx.is_blocked(p, vault.entry(p).meta)]
+        ctx.trail.saw(visible)
+        for path in visible:
             e = vault.entry(path)
             lines.append(f"- {vault.link_for(path)} — {e.summary}")
     else:
         for target, path in vault.outgoing(rel):
             if path is None:
                 lines.append(f"- [[{target}]] — (missing note)")
-            else:
+            elif not ctx.is_blocked(path, vault.entry(path).meta):
                 e = vault.entry(path)
                 lines.append(f"- {vault.link_for(path)} — {e.summary}")
     label = "linked from" if direction == "in" else "links to"
@@ -166,7 +207,8 @@ def _follow_links(vault, args, ctx):
        "limit": {"type": "integer", "description": "Maximum results (default 10)"}},
       ["query"])
 def _search(vault, args, ctx):
-    hits = search(vault, args["query"], args.get("scope") or ".", int(args.get("limit") or 10))
+    hits = search(vault, args["query"], args.get("scope") or ".", int(args.get("limit") or 10),
+                  blocked_paths=ctx.blocked_paths)
     ctx.trail.searched(args["query"], [h.path for h in hits])
     if not hits:
         return "no results"
@@ -181,6 +223,8 @@ def _search(vault, args, ctx):
       {"n": {"type": "integer", "description": "Number of entries (default 20)"}})
 def _recent(vault, args, ctx):
     items = vault.recent(int(args.get("n") or 20))
+    if ctx.blocked_paths:
+        items = [r for r in items if not any(ctx.is_blocked(p) for p in r.get("paths") or [])]
     return "\n".join(f"- {r['ts']} {r['actor']}: {r['message']}" for r in items) or "(no changes yet)"
 
 
@@ -207,6 +251,7 @@ def _check(vault, args, ctx):
        "overview": {**STR, "description": "Optional short overview paragraph for the index"}},
       ["path", "title", "summary"], writes=True, message=lambda a: f"create folder {a['path']}")
 def _create_folder(vault, args, ctx):
+    ctx.check_access(vault.norm(args["path"]))
     rel = vault.create_folder(args["path"], args["title"], args["summary"], args.get("overview") or "")
     return f"created {rel}"
 
@@ -225,6 +270,8 @@ def _create_folder(vault, args, ctx):
        "status": {"type": "string", "enum": ["current", "draft", "outdated"]}},
       ["path", "title", "summary", "body"], writes=True, message=lambda a: f"write {a['path']}")
 def _write_note(vault, args, ctx):
+    target = vault.norm(args["path"])
+    ctx.check_access(target if target.endswith(".md") else target + ".md")
     rel, warnings = vault.write_note(
         args["path"], args["title"], args["summary"], args["body"], args.get("type"),
         args.get("tags"), args.get("related"), args.get("sources"), args.get("status"))
@@ -242,6 +289,8 @@ def _write_note(vault, args, ctx):
        "status": {"type": "string", "enum": ["current", "draft", "outdated"]}},
       ["name"], writes=True, message=lambda a: f"edit {a['name']}")
 def _edit_note(vault, args, ctx):
+    rel = vault.resolve(args["name"])
+    ctx.check_access(rel, vault.entry(rel).meta if rel in vault._entries else None)
     rel = vault.edit_note(args["name"], args.get("find"), args.get("replace"), args.get("append"),
                           args.get("title"), args.get("summary"), args.get("tags"), args.get("status"))
     return f"saved {rel}; folder index updated"
@@ -254,6 +303,9 @@ def _edit_note(vault, args, ctx):
       ["source", "target"], writes=True,
       message=lambda a: f"link {a['source']} -> {a['target']} ({a.get('kind') or 'related'})")
 def _link(vault, args, ctx):
+    for key in ("source", "target"):
+        p = vault.resolve(args[key])
+        ctx.check_access(p, vault.entry(p).meta if p in vault._entries else None)
     rel, added = vault.link(args["source"], args["target"], args.get("kind") or "related")
     return f"linked from {rel}" if added else f"{rel} already links there"
 
@@ -262,6 +314,9 @@ def _link(vault, args, ctx):
       {"name": STR, "folder": STR}, ["name", "folder"], writes=True,
       message=lambda a: f"move {a['name']} to {a['folder']}")
 def _move_note(vault, args, ctx):
+    src = vault.resolve(args["name"])
+    ctx.check_access(src, vault.entry(src).meta if src in vault._entries else None)
+    ctx.check_access(vault.norm(args["folder"]))
     return f"moved to {vault.move_note(args['name'], args['folder'])}"
 
 
@@ -270,6 +325,11 @@ def _move_note(vault, args, ctx):
       {"name": STR, "superseded_by": {**STR, "description": "Name of the newer note"}},
       ["name"], writes=True, message=lambda a: f"mark {a['name']} outdated")
 def _mark_outdated(vault, args, ctx):
+    rel = vault.resolve(args["name"])
+    ctx.check_access(rel, vault.entry(rel).meta if rel in vault._entries else None)
+    if args.get("superseded_by"):
+        newer = vault.resolve(args["superseded_by"])
+        ctx.check_access(newer, vault.entry(newer).meta if newer in vault._entries else None)
     return f"marked {vault.mark_outdated(args['name'], args.get('superseded_by'))} outdated"
 
 
@@ -280,6 +340,8 @@ def _mark_outdated(vault, args, ctx):
        "all": {"type": "boolean"}},
       writes=True, message=lambda a: "refresh all indexes" if a.get("all") else f"refresh index {a.get('path') or '.'}")
 def _refresh_index(vault, args, ctx):
+    if not args.get("all"):
+        ctx.check_access(vault.norm(args.get("path") or "."))
     results = vault.refresh_all() if args.get("all") else [vault.refresh_index(args.get("path") or ".")]
     lines = []
     for r in results:

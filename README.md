@@ -90,7 +90,7 @@ existing notes rather than duplicating them, links people and projects, and keep
 
 | Supported now | Coming later |
 | --- | --- |
-| PDF (with text), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | OCR for scans, audio/video transcripts, images |
+| PDF (with text, plus local OCR fallback for scanned pages), images (PNG, JPEG, WebP, TIFF, BMP, GIF via local Tesseract OCR), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | Audio/video transcripts |
 
 Files without extractable text are stored and listed but not read yet. Files that can't be added at
 all move to `inbox/failed/` with an `.error.txt` explaining why. If the model provider is unavailable
@@ -112,6 +112,7 @@ override the settings for one call.
 - **Access:** every endpoint except `/health` needs the token. The web UI port is bound to localhost only.
 - **Container privileges:** the container starts as root just long enough to match your host user, then runs unprivileged. All Linux capabilities except those few are dropped, and `no-new-privileges` is set.
 - **Agents:** they can't leave their recipe's folders with file tools, can't fetch local or private network addresses, and need your approval for writes and commands. Shell commands still run as the container user, so review them before approving.
+- **Local-only paths (`privacy.local_only_paths`):** configure glob patterns such as `["areas/finance/**", "areas/health/**"]` in `data/config/config.yaml` to keep sensitive areas strictly on local models (Ollama / local OpenAI-compatible servers). Cloud providers cannot read, search, outline, or write matching paths, conversations that read them cannot be switched to a cloud provider, and saved private conversations are filed only by a local provider.
 - **What's in the image:** no npm and no pip, only the Node 24 runtime the CLIs need.
 - **CVE checks:** Trivy for the image, `pip-audit` and `npm audit` for dependencies. At the last scan there were no known high or critical vulnerabilities with an available fix; the remaining findings are Debian base packages with no fix published yet. Re-check with:
   ```bash

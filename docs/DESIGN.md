@@ -205,7 +205,7 @@ The `sha256` is used for deduplication. The same file dropped twice is detected 
 | Component | Responsibility | Tech (proposed) |
 | --- | --- | --- |
 | Vault store | Read/write notes, parse frontmatter, resolve wikilinks, rebuild indexes, enforce conventions | Python, `python-frontmatter`, `ruamel.yaml` |
-| Extractors | File → text, no LLM | Own parsers for docx/pptx/xlsx/HTML (stdlib), pypdf for PDF; OCR and audio later |
+| Extractors | File → text, no LLM | Own parsers for docx/pptx/xlsx/HTML (stdlib), pypdf for PDF, local Tesseract + Poppler (`pdftoppm`) OCR for images and scanned PDF pages; audio later |
 | Fallback search | Full-text search when navigation fails | ripgrep over markdown; optional SQLite FTS5 in `.brain/cache/` |
 | Tool layer | Exposes vault tools to agents and external clients | Own MCP server: stdio + Streamable HTTP with bearer auth (no SDK) |
 | Agent runtime | Runs agent loops with tools, budgets, logging | Own thin loop over the provider layer |
@@ -359,12 +359,12 @@ agents:
   librarian: { provider: anthropic, model: claude-opus-5-5, effort: medium }
 
 privacy:
-  local_only_paths: ["areas/health/**", "areas/finance/**"]   # planned: never sent to cloud providers
+  local_only_paths: ["areas/health/**", "areas/finance/**"]   # enforced: never sent to cloud providers
 ```
 
 Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (all tools), `librarian` (everything except `add_source`, files new sources) and `gardener` (read tools plus `create_folder`, `move_note`, `edit_note`; see §8.3).
 
-`local_only_paths` routes sensitive parts of the vault to local models only.
+`local_only_paths` is enforced in `aibrain/privacy.py`, `tools.py`, `search.py`, `vault.py` (`outline`), `librarian.py`, `gardener.py`, and `harness/runtime.py`: cloud providers cannot read, search, outline, or write matching paths; conversations that touch them cannot be switched to a cloud provider; and saved private conversations are tagged `local_only: true` so the librarian files them only with a local provider.
 
 ## 10. Safety, concurrency, privacy
 

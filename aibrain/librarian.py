@@ -183,7 +183,29 @@ class Librarian:
         with self.vault.lock:
             meta = self.vault.entry(self.vault.resolve(name)).meta
             source = self.vault.read_source(name, max_chars=INLINE_CHARS)
-            brain_map = self.vault.outline()
+        provider, model = self.provider, self.model
+        blocked: list[str] = []
+        local_only_paths = self.settings.local_only_paths
+        if meta.get("local_only") or local_only_paths:
+            try:
+                spec = self.settings.agent("librarian", provider, model)
+                if meta.get("local_only") and not spec.provider.is_local():
+                    local_name = self.settings.local_provider()
+                    if not local_name:
+                        raise EngineError(f"[[{name}]] contains local-only content (privacy.local_only_paths) "
+                                          "and no local provider is configured")
+                    provider = local_name
+                    local_agent = self.settings.agents.get("local") or {}
+                    model = local_agent.get("model") if isinstance(local_agent, dict) else None
+                    spec = self.settings.agent("librarian", provider, model)
+                blocked = [] if spec.provider.is_local() else local_only_paths
+            except (EngineError, SettingsError) as e:
+                self.provider_error = str(e)
+                self._finish(name)
+                self.log(f"[[{name}]]: model provider unavailable: {e}")
+                return Outcome(file, "failed", name, str(e))
+        with self.vault.lock:
+            brain_map = self.vault.outline(blocked_paths=blocked)
         chars = source["total_chars"]
         attempts = int(meta.get("ingest_attempts") or 0) + 1
         self.log(f"filing [[{name}]] ({chars} characters, attempt {attempts}/{MAX_ATTEMPTS})")
@@ -191,7 +213,7 @@ class Librarian:
         started = time.monotonic()
         try:
             result = run_agent("librarian", _prompt(name, meta, source, brain_map), self.vault,
-                               self.settings, self.provider, self.model, self.import_roots,
+                               self.settings, provider, model, self.import_roots,
                                job=filing_job(name))
         except (EngineError, SettingsError) as e:
             # The provider is unusable (not signed in, no key, unreachable): not this document's

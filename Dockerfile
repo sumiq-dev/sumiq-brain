@@ -25,7 +25,7 @@ FROM python:3.13-slim
 
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends git git-lfs gh ca-certificates tini \
+ && apt-get install -y --no-install-recommends git git-lfs gh ca-certificates tini tesseract-ocr tesseract-ocr-deu poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
  && git config --system safe.directory '*' \
  && useradd --create-home --uid 1000 --shell /bin/bash brain

@@ -1,5 +1,6 @@
 import zipfile
 
+from aibrain import extractors
 from aibrain.extractors import extract_text
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -102,3 +103,63 @@ def test_plain_text_and_unknown(tmp_path):
     (tmp_path / "b.bin").write_bytes(b"\x00\x01")
     assert extract_text(tmp_path / "a.md") == "# Hi\n"
     assert extract_text(tmp_path / "b.bin") is None
+
+
+def test_xlsx_sparse_columns_and_booleans(tmp_path):
+    files = {
+        "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                      '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/sharedStrings.xml": f"<sst {S}><si><t>Date</t></si><si><t>Note</t></si><si><t>Amount</t></si><si><t>Paid</t></si></sst>",
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData>'
+                                    '<row><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>'
+                                    '<row><c r="A2" t="inlineStr"><is><t>2026-12-01</t></is></c><c r="C2"><v>42.50</v></c><c r="D2" t="b"><v>1</v></c></row>'
+                                    '</sheetData></worksheet>',
+    }
+    text = extract_text(make_zip(tmp_path / "ledger.xlsx", files))
+    assert text == "## Sheet: Ledger\n\n| Date | Note | Amount | Paid |\n| 2026-12-01 |  | 42.50 | TRUE |\n"
+
+
+def test_image_ocr_when_tesseract_installed(tmp_path, monkeypatch):
+    img = tmp_path / "receipt.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    extractors._installed_ocr_langs.cache_clear()
+    monkeypatch.setattr(extractors.shutil, "which", lambda name: "/usr/bin/tesseract" if name == "tesseract" else None)
+
+    def fake_run(cmd, **kwargs):
+        if "--list-langs" in cmd:
+            return type("P", (), {"returncode": 0, "stdout": "List of available languages:\ndeur\ndeu\neng\nosd\n"})()
+        assert "-l" in cmd and cmd[cmd.index("-l") + 1] == "eng+deu"
+        return type("P", (), {"returncode": 0, "stdout": "REWE Markt\nTotal 19.95 EUR\n"})()
+
+    monkeypatch.setattr(extractors.subprocess, "run", fake_run)
+    assert extract_text(img) == "REWE Markt\nTotal 19.95 EUR\n"
+
+
+def test_image_ocr_missing_tesseract_returns_none(tmp_path, monkeypatch):
+    img = tmp_path / "receipt.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0fake")
+    monkeypatch.setattr(extractors.shutil, "which", lambda name: None)
+    assert extract_text(img) is None
+
+
+def test_scanned_pdf_falls_back_to_ocr(tmp_path, monkeypatch):
+    pdf = make_pdf(tmp_path / "scan.pdf", "")
+    extractors._installed_ocr_langs.cache_clear()
+    monkeypatch.setattr(extractors.shutil, "which", lambda name: f"/usr/bin/{name}" if name in ("tesseract", "pdftoppm") else None)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0].endswith("pdftoppm"):
+            (tmp_path / "unused")
+            # Write the rendered PNG where pdftoppm's prefix points.
+            prefix = cmd[-1]
+            from pathlib import Path
+            Path(prefix + "-1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            return type("P", (), {"returncode": 0, "stdout": ""})()
+        if "--list-langs" in cmd:
+            return type("P", (), {"returncode": 0, "stdout": "List:\neng\n"})()
+        return type("P", (), {"returncode": 0, "stdout": "Invoice #42\nAmount: 120 EUR\n"})()
+
+    monkeypatch.setattr(extractors.subprocess, "run", fake_run)
+    text = extract_text(pdf)
+    assert text == "## Page 1\n\nInvoice #42\nAmount: 120 EUR\n"

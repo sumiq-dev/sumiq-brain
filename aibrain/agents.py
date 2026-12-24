@@ -116,8 +116,9 @@ def run_agent(role_name: str, prompt: str, vault: Vault, settings: Settings,
     role = ROLES[role_name]
     spec = settings.agent(role_name, provider, model)
     system = role.system.format(conventions=vault.conventions()) if "{conventions}" in role.system else role.system
+    blocked = [] if spec.provider.is_local() else settings.local_only_paths
     task = Task(role=role_name, system=system, prompt=prompt, tools=role.tools, job=job,
-                trace=str(trace) if trace else "")
+                trace=str(trace) if trace else "", blocked_paths=blocked)
     result = engine_for(spec, vault, import_roots).run(task)
     result.provider = spec.provider.name
     result.model = result.model or spec.model or ""

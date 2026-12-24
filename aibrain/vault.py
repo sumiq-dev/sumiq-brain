@@ -24,6 +24,7 @@ from . import markdown as md
 from .config import VaultConfig
 from .extractors import extract_text, guess_mime
 from .gitstore import GitStore
+from .privacy import is_local_only
 from .scaffold import index_document
 from .ulid import new_ulid
 
@@ -726,15 +727,17 @@ class Vault:
         if self._tx is not None:
             self._tx.touch(rel)
 
-    def outline(self, max_lines: int = 150) -> str:
+    def outline(self, max_lines: int = 150, blocked_paths: list[str] | tuple[str, ...] = ()) -> str:
         """A compact map of the folder tree with summaries, for orienting an agent in one read.
         Dated sub-folders of sources/ and conversations/ are left out; deep levels are dropped first
-        when the map would exceed max_lines."""
+        when the map would exceed max_lines. Folders matching `blocked_paths` are omitted."""
         rows = []
         for e in self.entries():
             if PurePosixPath(e.path).name != INDEX:
                 continue
             folder = self.parent(e.path)
+            if blocked_paths and (is_local_only(folder, blocked_paths) or is_local_only(e.path, blocked_paths)):
+                continue
             parts = [] if folder == "." else folder.split("/")
             if parts and parts[0] in ("sources", "conversations", INBOX) and len(parts) > 1:
                 continue
@@ -823,7 +826,8 @@ class Vault:
         return {"duplicate": False, "name": slug, "path": note, "extraction": meta["extraction"],
                 "chars": len(text) if text is not None else 0}
 
-    def save_conversation(self, title: str, transcript: str, name: str | None = None) -> dict:
+    def save_conversation(self, title: str, transcript: str, name: str | None = None,
+                          local_only: bool = False) -> dict:
         """Write a chat transcript to conversations/<year>/<month>/<slug>/ with its folder note, as a
         draft for the librarian to file. With `name`, a conversation saved before gets its new
         transcript and becomes a draft again."""
@@ -834,6 +838,8 @@ class Vault:
                 raise VaultError(f"{note} is not a conversation")
             self._write(f"{self.parent(note)}/transcript.md", transcript)
             doc.meta.update(status="draft", updated=today(), ingest_attempts=0, chars=len(transcript))
+            if local_only:
+                doc.meta["local_only"] = True
             doc.meta.pop("filing_undone", None)  # saved again: the librarian may file it again
             self._save(note, doc)
             self._after_change(note)
@@ -856,6 +862,8 @@ class Vault:
             "created": today(), "updated": today(), "author": self._actor(),
             "extraction": "done", "chars": len(transcript), "notes": [],
         }
+        if local_only:
+            meta["local_only"] = True
         note = f"{folder}/{slug}.md"
         self._save(note, md.Document(meta, f"# {title}\n\nSummary pending.\n"))
         self._after_change(note)

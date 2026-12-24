@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from . import markdown as md
+from .privacy import is_local_only
 from .vault import CONTENT_STEMS, INDEX, Vault, in_inbox
 
 WORD_RE = re.compile(r"\w+", re.UNICODE)
@@ -38,11 +39,14 @@ def _snippet(text: str, terms: list[str], width: int = 200) -> str:
     return ("…" if start > 0 else "") + snippet + "…"
 
 
-def search(vault: Vault, query: str, scope: str = ".", limit: int = 10) -> list[Hit]:
+def search(vault: Vault, query: str, scope: str = ".", limit: int = 10,
+           blocked_paths: list[str] | tuple[str, ...] = ()) -> list[Hit]:
     terms = _terms(query)
     if not terms:
         return []
     scope = vault.norm(scope)
+    if blocked_paths and is_local_only(scope, blocked_paths):
+        return []
     base = vault.abs(scope)
     phrase = query.strip().lower()
     hits: dict[str, Hit] = {}
@@ -56,22 +60,30 @@ def search(vault: Vault, query: str, scope: str = ".", limit: int = 10) -> list[
             rel = full.relative_to(vault.root).as_posix()
             if in_inbox(rel):
                 continue
-            try:
-                text = full.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
             is_content = PurePosixPath(rel).stem in CONTENT_STEMS
             if is_content:
                 folder = PurePosixPath(rel).parent
                 note = f"{folder}/{folder.name}.md"
-                meta, body = (vault._entries[note].meta if note in vault._entries else {}), text
             else:
                 note = rel
+            if blocked_paths and (is_local_only(rel, blocked_paths) or is_local_only(note, blocked_paths)):
+                continue
+            if blocked_paths and note in vault._entries and vault._entries[note].meta.get("local_only"):
+                continue
+            try:
+                text = full.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if is_content:
+                meta, body = (vault._entries[note].meta if note in vault._entries else {}), text
+            else:
                 try:
                     doc = md.parse(text)
                 except md.FormatError:
                     continue
                 meta, body = doc.meta, doc.body
+            if blocked_paths and meta.get("local_only"):
+                continue
 
             title = str(meta.get("title") or PurePosixPath(note).stem)
             summary = str(meta.get("summary") or "")

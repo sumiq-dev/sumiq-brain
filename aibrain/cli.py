@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trace", type=Path, help="write every read and search to this file (used by `brain questions`)")
     p.add_argument("--import-root", action="append", type=Path, default=[],
                    help="extra folder add_source may read files from (repeatable)")
+    p.add_argument("--block-path", action="append", default=[],
+                   help="vault path pattern hidden from this client (privacy.local_only_paths, repeatable)")
     p.add_argument("--tools", help="comma-separated subset of tools to expose (default: all)")
 
     p = sub.add_parser("serve-http", help="run the MCP server over HTTP (for remote clients and Docker)")
@@ -153,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
             unknown = set(tools or []) - set(TOOLS)
             if unknown:
                 raise VaultError(f"unknown tool(s): {', '.join(sorted(unknown))}")
-            ctx = Context(actor=args.actor or "agent:mcp", job=args.job, import_roots=args.import_root + _env_roots())
+            ctx = Context(actor=args.actor or "agent:mcp", job=args.job, import_roots=args.import_root + _env_roots(),
+                          blocked_paths=list(args.block_path))
             ctx.trail.trace = args.trace
             McpServer(Vault(args.vault), ctx, actor_fixed=bool(args.actor), tools=tools).serve()
 

@@ -115,7 +115,7 @@ class Toolbox:
                  run_id: str = "", cancel: threading.Event | None = None, searxng_url: str | None = None,
                  import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False,
                  attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None,
-                 files=None):
+                 files=None, blocked_paths: list[str] | None = None, local_only_paths: list[str] | None = None):
         self.vault = vault
         self.files = files or LocalFiles()  # where the recipe's folders are: here, or on a connected machine
         self.recipe = recipe
@@ -128,7 +128,9 @@ class Toolbox:
         self.auto_approve = auto_approve  # "full auto": nothing waits for the user
         # Files of a project on this machine can be added to the brain as sources; a connected machine's can't.
         local = recipe.workspaces if recipe.machine is None else []
-        self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + local)
+        self.ctx = brain_tools.Context(actor=actor, import_roots=list(import_roots or []) + local,
+                                       blocked_paths=list(blocked_paths or []),
+                                       local_only_paths=list(local_only_paths or []))
         self.tools: dict[str, Tool] = {}
         for t in brain_tools.TOOLS.values():
             if not (read_only and t.writes):
