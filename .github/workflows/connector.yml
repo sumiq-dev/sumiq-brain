@@ -69,7 +69,8 @@ jobs:
             aibrain/connector_app.py
       - name: Smoke-test binary
         shell: bash
-        run: "./dist/${{ matrix.exe }}" --version
+        run: |
+          "./dist/${{ matrix.exe }}" --version
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
