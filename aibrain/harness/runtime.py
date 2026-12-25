@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -25,6 +25,8 @@ from . import options, saving
 from .accounts import Accounts
 from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
 from .chat import CHAT_ENGINES, TurnResult
+from .mcp_client import McpServerConfig
+from .mcp_store import McpStore, McpStoreError, test_mcp_config
 from .projects import RECIPE_PREFIX, ProjectError, Projects
 from .recipes import STANDARD, Recipe, delete_recipe, save_recipe, standard_recipe
 from .store import Store
@@ -154,6 +156,7 @@ class Runtime:
         self.recipes_dir = recipes_dir or (workdir / "recipes")
         # Projects bring their own agent setups, kept in `recipes` next to the ones from files.
         self.projects = projects or Projects(vault, workdir / "workspaces", workdir / "projects.yaml")
+        self.mcp_store = McpStore(self.projects.file.with_name("mcp_servers.yaml"))
         self._mapping: dict[str, str] = {}  # project id -> the conversation that maps (or mapped) it
         self._refresh_projects()
         self.store = store
@@ -229,6 +232,28 @@ class Runtime:
             raise KeyError(f"unknown recipe '{recipe_id}'")
         self.recipes.pop(recipe_id, None)
         return True
+
+    # ------------------------------------------------------------ global MCP servers
+
+    def list_mcp(self) -> list[dict]:
+        return [s.summary() for s in self.mcp_store.list()]
+
+    def save_mcp(self, sid: str, data: dict) -> dict:
+        return self.mcp_store.upsert(sid, data).summary()
+
+    def delete_mcp(self, sid: str) -> bool:
+        return self.mcp_store.delete(sid)
+
+    def test_mcp(self, sid: str | None = None, data: dict | None = None) -> dict:
+        if sid is not None and data is None:
+            cfg = self.mcp_store.get(sid).config
+        else:
+            name = (sid or (data or {}).get("id") or "test").strip().lower()
+            try:
+                cfg = McpServerConfig.from_dict(name, data or {})
+            except ValueError as e:
+                raise McpStoreError(str(e)) from e
+        return test_mcp_config(cfg)
 
     def map_project(self, pid: str) -> dict:
         """Have an agent read the project and write (or bring up to date) its code map. The work is an
@@ -717,6 +742,9 @@ class Runtime:
         try:
             opts = options.effective(base, self.settings, state.get("options"))
             recipe = options.apply(base, opts)
+            merged_mcps = self.mcp_store.active_for(recipe)
+            if merged_mcps != recipe.mcp_servers:
+                recipe = replace(recipe, mcp_servers=merged_mcps)
             read_only = opts["access"] == "read"
             spec = self.settings.agent("chat", opts["provider"], opts["model"])
             spec.effort = opts["effort"]

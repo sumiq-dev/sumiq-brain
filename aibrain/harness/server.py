@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import graph, misses
 from ..gardener import allow_merges
@@ -24,6 +24,7 @@ from .accounts import AccountError
 from .attachments import MAX_BYTES, AttachmentError, public
 from ..connector import VERSION as CONNECTOR_VERSION
 from .connectors import POLL_SECONDS, ConnectorError
+from .mcp_store import McpStoreError
 from .projects import ProjectError
 from .recipes import RecipeError
 from .runtime import Runtime
@@ -121,7 +122,33 @@ class SaveRecipe(BaseModel):
     shell_allow: list[str] = []
     approve_writes: bool = True
     save: str | None = None
+    mcp_refs: list[str] = []
     mcp_servers: dict = {}
+
+
+class SaveMcpServer(BaseModel):
+    model_config = {"populate_by_name": True}
+    id: str
+    label: str = ""
+    description: str = ""
+    url: str | None = None
+    command: list[str] = []
+    headers: dict[str, str] = {}
+    env: dict[str, str] = {}
+    approve: bool = True
+    timeout: float = 60.0
+    enabled: bool = True
+    everywhere: bool = Field(default=True, alias="global")
+
+
+class TestMcpServer(BaseModel):
+    id: str = "test"
+    url: str | None = None
+    command: list[str] = []
+    headers: dict[str, str] = {}
+    env: dict[str, str] = {}
+    approve: bool = True
+    timeout: float = 20.0
 
 
 class Forget(BaseModel):
@@ -206,6 +233,42 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
             raise HTTPException(404, str(e))
         except RecipeError as e:
             raise HTTPException(400, str(e))
+        return {"removed": True}
+
+    # Global MCP servers (see mcp_store.py): configured once, testable live, enabled everywhere or per-agent.
+    @app.get("/api/mcp", dependencies=api)
+    def list_mcp_servers():
+        return runtime.list_mcp()
+
+    @app.post("/api/mcp", dependencies=api)
+    def upsert_mcp_server(body: SaveMcpServer):
+        try:
+            return runtime.save_mcp(body.id, body.model_dump(by_alias=True, exclude={"id"}))
+        except McpStoreError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/mcp/test", dependencies=api)
+    def test_mcp_draft(body: TestMcpServer):
+        try:
+            return runtime.test_mcp(data=body.model_dump())
+        except McpStoreError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/mcp/{sid}/test", dependencies=api)
+    def test_saved_mcp(sid: str):
+        try:
+            return runtime.test_mcp(sid=sid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except McpStoreError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/mcp/{sid}", dependencies=api)
+    def remove_mcp_server(sid: str):
+        try:
+            runtime.delete_mcp(sid)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
         return {"removed": True}
 
     # Projects: folders of code with a place in the brain (see projects.py). Each is also a recipe.

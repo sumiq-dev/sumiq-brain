@@ -262,3 +262,98 @@ def test_recipe_crud_api_and_yaml_persistence(vault, tmp_path):
     deleted = client.delete("/api/recipes/bookkeeper", headers=h)
     assert deleted.status_code == 200 and not (rdir / "bookkeeper.yaml").exists()
     assert all(r["id"] != "bookkeeper" for r in client.get("/api/recipes", headers=h).json())
+
+
+def test_global_mcp_store_api_test_connection_and_project_merging(vault, tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            method, mid = msg.get("method"), msg.get("id")
+            if method == "notifications/initialized":
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if method == "initialize":
+                res = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
+            elif method == "tools/list":
+                res = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+                    {"name": "ping", "description": "Ping tool"},
+                    {"name": "search", "description": "Search items"},
+                ]}}
+            else:
+                res = {"jsonrpc": "2.0", "id": mid, "result": {}}
+            body = json.dumps(res).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_port}/mcp"
+        settings = Settings.parse({"providers": {"p": {"kind": "anthropic", "api_key_env": "K"}},
+                                   "agents": {"default": {"provider": "p"}}})
+        rdir = tmp_path / "recipes"
+        rt = Runtime(vault, settings, load_recipes(rdir), Store(tmp_path / "h.db"), tmp_path / "harness",
+                     recipes_dir=rdir)
+        client = TestClient(create_app(rt, token="tok"))
+        h = {"Authorization": "Bearer tok"}
+
+        # 1. Test draft before saving.
+        draft = client.post("/api/mcp/test", headers=h, json={"url": url})
+        assert draft.status_code == 200
+        dbody = draft.json()
+        assert dbody["ok"] is True and dbody["count"] == 2
+        assert {t["name"] for t in dbody["tools"]} == {"ping", "search"}
+
+        # 2. Save global, agent-only, and paused MCP servers.
+        r1 = client.post("/api/mcp", headers=h, json={
+            "id": "global-svc", "label": "Global Service", "url": url, "enabled": True, "global": True,
+        })
+        assert r1.status_code == 200 and r1.json()["global"] is True
+        r2 = client.post("/api/mcp", headers=h, json={
+            "id": "agent-only", "label": "Agent Only", "url": url, "enabled": True, "global": False,
+        })
+        assert r2.status_code == 200 and r2.json()["global"] is False
+        r3 = client.post("/api/mcp", headers=h, json={
+            "id": "paused-svc", "label": "Paused", "url": url, "enabled": False, "global": True,
+        })
+        assert r3.status_code == 200 and r3.json()["enabled"] is False
+
+        listed = client.get("/api/mcp", headers=h).json()
+        assert {s["id"] for s in listed} == {"global-svc", "agent-only", "paused-svc"}
+
+        # 3. Test saved server by ID.
+        tested = client.post("/api/mcp/global-svc/test", headers=h)
+        assert tested.status_code == 200 and tested.json()["ok"] is True and tested.json()["count"] == 2
+        assert client.post("/api/mcp/missing/test", headers=h).status_code == 404
+
+        # 4. Save an agent referencing agent-only and verify YAML round-trip + active_for merging.
+        rec_res = client.post("/api/recipes", headers=h, json={
+            "id": "researcher",
+            "name": "Researcher",
+            "mcp_refs": ["agent-only", "paused-svc"],
+        })
+        assert rec_res.status_code == 200 and rec_res.json()["mcp_refs"] == ["agent-only", "paused-svc"]
+        reloaded = load_recipes(rdir)
+        assert reloaded["researcher"].mcp_refs == ["agent-only", "paused-svc"]
+
+        # Standard & project chats automatically get enabled global servers.
+        assert set(rt.mcp_store.active_for(rt.recipes["standard"])) == {"global-svc"}
+        proj_recipe = Recipe("project-demo", "Demo", project="demo")
+        assert set(rt.mcp_store.active_for(proj_recipe)) == {"global-svc"}
+        # Researcher gets global-svc + enabled referenced agent-only, not paused-svc.
+        assert set(rt.mcp_store.active_for(reloaded["researcher"])) == {"global-svc", "agent-only"}
+
+        # 5. Delete works and 404s when missing.
+        assert client.delete("/api/mcp/paused-svc", headers=h).status_code == 200
+        assert client.delete("/api/mcp/paused-svc", headers=h).status_code == 404
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

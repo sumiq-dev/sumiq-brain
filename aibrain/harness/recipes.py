@@ -41,6 +41,7 @@ class Recipe:
     approve_writes: bool = True     # file writes need approval
     save: str | None = None         # always | ask | never: overrides conversations.save for this recipe
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
+    mcp_refs: list[str] = field(default_factory=list)  # saved global MCP server IDs enabled for this recipe
     project: str | None = None      # the project this setup belongs to (made by projects.py, not written by hand)
     machine: str | None = None      # the connected machine the workspaces are on (None: where the app runs)
 
@@ -76,6 +77,7 @@ class Recipe:
             shell_allow=[str(c).strip() for c in data.get("shell_allow") or [] if str(c).strip()],
             approve_writes=bool(data.get("approve_writes", True)), save=save,
             mcp_servers=mcp_servers,
+            mcp_refs=[str(x).strip() for x in (data.get("mcp_refs") or []) if str(x).strip()],
         )
         if (recipe.files or recipe.shell) and not workspaces:
             raise RecipeError(f"recipe '{recipe_id}': files/shell tools need at least one workspace folder")
@@ -107,6 +109,8 @@ class Recipe:
             data["save"] = self.save
         if self.mcp_servers:
             data["mcp_servers"] = {name: cfg.to_dict() for name, cfg in self.mcp_servers.items()}
+        if self.mcp_refs:
+            data["mcp_refs"] = list(self.mcp_refs)
         return data
 
     def summary(self) -> dict:
@@ -119,6 +123,7 @@ class Recipe:
                 "shell_allow": list(self.shell_allow), "approve_writes": self.approve_writes,
                 "save": self.save,
                 "mcp_servers": {name: cfg.to_dict() for name, cfg in self.mcp_servers.items()},
+                "mcp_refs": list(self.mcp_refs),
                 "project": self.project, "machine": self.machine, "builtin": self.id == STANDARD}
 
 

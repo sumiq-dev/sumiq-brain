@@ -12,6 +12,42 @@ export type McpServerConfig = {
   timeout?: number;
 };
 
+export type SavedMcpServer = {
+  id: string;
+  label: string;
+  description: string;
+  transport: "http" | "stdio";
+  url: string;
+  command: string[];
+  headers: Record<string, string>;
+  env: Record<string, string>;
+  approve: boolean;
+  timeout: number;
+  enabled: boolean;
+  global: boolean;
+};
+
+export type SaveMcpServerPayload = {
+  id: string;
+  label: string;
+  description?: string;
+  url?: string | null;
+  command?: string[];
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  approve?: boolean;
+  timeout?: number;
+  enabled?: boolean;
+  global?: boolean;
+};
+
+export type McpTestResult = {
+  ok: boolean;
+  count: number;
+  tools: { name: string; description: string }[];
+  error?: string;
+};
+
 export type Recipe = {
   id: string;
   name: string;
@@ -25,6 +61,7 @@ export type Recipe = {
   shell_allow?: string[];
   approve_writes?: boolean;
   save?: "always" | "ask" | "never" | null;
+  mcp_refs?: string[];
   mcp_servers?: Record<string, McpServerConfig>;
   project: string | null; // the project this setup belongs to, if any
   builtin?: boolean;
@@ -44,6 +81,7 @@ export type SaveRecipePayload = {
   shell_allow: string[];
   approve_writes: boolean;
   save: "always" | "ask" | "never" | null;
+  mcp_refs?: string[];
   mcp_servers: Record<string, McpServerConfig>;
 };
 
@@ -361,6 +399,13 @@ export const api = {
   saveRecipe: (recipe: SaveRecipePayload) =>
     request<Recipe>("/api/recipes", { method: "POST", body: JSON.stringify(recipe) }),
   deleteRecipe: (id: string) => request<{ removed: boolean }>(`/api/recipes/${id}`, { method: "DELETE" }),
+  mcpServers: () => request<SavedMcpServer[]>("/api/mcp"),
+  saveMcp: (server: SaveMcpServerPayload) =>
+    request<SavedMcpServer>("/api/mcp", { method: "POST", body: JSON.stringify(server) }),
+  deleteMcp: (id: string) => request<{ removed: boolean }>(`/api/mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testMcp: (server: Partial<SaveMcpServerPayload>) =>
+    request<McpTestResult>("/api/mcp/test", { method: "POST", body: JSON.stringify(server) }),
+  testSavedMcp: (id: string) => request<McpTestResult>(`/api/mcp/${encodeURIComponent(id)}/test`, { method: "POST" }),
   providers: () => request<ProviderInfo[]>("/api/providers"),
   threads: () => request<Thread[]>("/api/threads"),
   thread: (id: string) =>
