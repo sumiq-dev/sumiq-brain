@@ -14,17 +14,33 @@ const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/
 export function ChangeRow({
   change,
   loadDiff,
+  onUndo,
+  disabled,
   onFail,
 }: {
   change: FilingChange;
   loadDiff: () => Promise<string>;
+  onUndo?: () => Promise<void>;
+  disabled?: boolean;
   onFail: (e: unknown) => void;
 }) {
   const [diff, setDiff] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const toggle = () => {
     setOpen(!open);
     if (diff === null) loadDiff().then(setDiff).catch(onFail);
+  };
+  const undoOne = async () => {
+    if (!onUndo) return;
+    setUndoing(true);
+    try {
+      await onUndo();
+    } catch (e) {
+      onFail(e);
+    } finally {
+      setUndoing(false);
+    }
   };
   const untouched = change.added === 0 && change.removed === 0; // moved, and nothing else
   return (
@@ -45,6 +61,16 @@ export function ChangeRow({
             title="Show what changed"
           >
             +{change.added} −{change.removed}
+          </button>
+        )}
+        {onUndo && !change.changed_since && (
+          <button
+            className="btn-text repo-revert"
+            disabled={disabled || undoing}
+            onClick={undoOne}
+            title={`Undo changes to ${change.title}`}
+          >
+            Undo
           </button>
         )}
       </div>

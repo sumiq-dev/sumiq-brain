@@ -173,15 +173,24 @@ def test_a_model_that_is_not_available_fails_the_run_not_the_gardener(messy, mon
     assert report["status"] == "failed" and report["detail"] == "failed: not signed in"
 
 
-def test_an_index_of_folders_cannot_be_split_and_is_said_so(vault, monkeypatch):
-    monkeypatch.setattr(garden, "run_agent", no_agent)
+def test_an_index_of_folders_can_be_split_with_move_folder(vault, monkeypatch):
     limit(vault, 8)
     with vault.transaction("agent:test", "many folders"):
         for name in "abcdefghi":
             vault.create_folder(f"projects/{name}", name.upper(), f"Project {name}.")
+
+    def folder_splitter(role, prompt, vault, settings, provider=None, model=None, import_roots=None, job=""):
+        ctx = Context(actor="agent:gardener", job=job)
+        call(vault, "create_folder", {"path": "projects/archive", "title": "Archive", "summary": "Archived projects."}, ctx)
+        for name in "defghi":
+            call(vault, "move_folder", {"folder": f"projects/{name}", "dest_parent": "projects/archive"}, ctx)
+        return Result("Grouped archived projects.", "done", 2, [], {})
+
+    monkeypatch.setattr(garden, "run_agent", folder_splitter)
     report = Gardener(vault, SETTINGS).run_once()
-    assert [(i["kind"], i["reason"]) for i in report["left"]] == [
-        ("oversized-index", "its entries are folders, which can't be moved yet")]
+    assert report["status"] == "fixed" and report["left"] == []
+    assert (vault.root / "projects" / "archive" / "d" / "index.md").is_file()
+    assert vault.check() == []
 
 
 def test_notes_with_the_same_title_are_proposed_not_merged(vault, monkeypatch):

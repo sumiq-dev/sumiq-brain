@@ -698,9 +698,9 @@ class Vault:
         src = self.resolve(ref)
         p = PurePosixPath(src)
         if p.name == INDEX:
-            raise VaultError("moving folders is not supported yet")
+            raise VaultError("use move_folder to move a folder")
         if self.is_leaf_folder(self.parent(src)):
-            raise VaultError("source and conversation folders can't be moved")
+            raise VaultError("use move_folder to move a source or conversation folder")
         dest_folder = self.norm(folder)
         if dest_folder == ".":
             raise VaultError("notes can't live at the vault root")
@@ -717,6 +717,164 @@ class Vault:
         self.refresh_index(old_folder)
         self.refresh_index(dest_folder)
         return dest
+
+    def move_folder(self, folder: str, dest_parent: str) -> str:
+        """Move a subfolder (or source/conversation leaf folder) into another folder.
+        Links keep working because note slugs are unique across the vault."""
+        src = self.norm(folder)
+        if PurePosixPath(src).name == INDEX:
+            src = self.parent(src)
+        parts = src.split("/")
+        if src == "." or len(parts) == 1 or src in self.config.top_level:
+            raise VaultError("top-level folders are fixed and cannot be moved")
+        src_abs = self.abs(src)
+        if not src_abs.is_dir():
+            raise VaultError(f"folder '{src}' does not exist")
+        if not (src_abs / INDEX).is_file() and not self.is_leaf_folder(src):
+            raise VaultError(f"'{src}' is not a managed vault folder")
+        dest_parent = self.norm(dest_parent)
+        if dest_parent == ".":
+            raise VaultError("folders must live inside a top-level folder")
+        if not self.abs(self.index_of(dest_parent)).is_file():
+            raise VaultError(f"destination folder '{dest_parent}' does not exist; create it first")
+        dest = f"{dest_parent}/{PurePosixPath(src).name}"
+        if dest == src:
+            raise VaultError("folder is already in that parent folder")
+        if dest_parent == src or dest_parent.startswith(src + "/"):
+            raise VaultError("cannot move a folder inside itself")
+        if self.abs(dest).exists():
+            raise VaultError(f"'{dest}' already exists")
+
+        old_parent = self.parent(src)
+        files = sorted(p for p in src_abs.rglob("*") if p.is_file())
+        for f in files:
+            rel_old = f.relative_to(self.root).as_posix()
+            rel_sub = f.relative_to(src_abs).as_posix()
+            rel_new = f"{dest}/{rel_sub}"
+            self._write_bytes(rel_new, f.read_bytes())
+            self._remove(rel_old)
+        # Clean up emptied directories under src_abs (deepest first).
+        for d in sorted((p for p in [src_abs, *src_abs.rglob("*")] if p.is_dir()),
+                        key=lambda p: len(p.parts), reverse=True):
+            with contextlib.suppress(OSError):
+                d.rmdir()
+        self.refresh_index(old_parent)
+        self.refresh_index(dest_parent)
+        if (self.abs(dest) / INDEX).is_file():
+            self.refresh_index(dest)
+        return dest
+
+    def remove_folder(self, folder: str) -> str:
+        """Remove an empty non-top-level folder (containing only its index.md)."""
+        rel = self.norm(folder)
+        if PurePosixPath(rel).name == INDEX:
+            rel = self.parent(rel)
+        if rel == "." or "/" not in rel or rel in self.config.top_level:
+            raise VaultError("top-level folders cannot be removed")
+        folder_abs = self.abs(rel)
+        if not folder_abs.is_dir():
+            raise VaultError(f"folder '{rel}' does not exist")
+        children = [c for c in folder_abs.iterdir() if not c.name.startswith(".")]
+        others = [c.name for c in children if c.name != INDEX]
+        if others:
+            raise VaultError(f"folder '{rel}' is not empty (contains: {', '.join(others[:5])}); move its contents first")
+        parent = self.parent(rel)
+        idx = self.index_of(rel)
+        if self.abs(idx).is_file():
+            self._remove(idx)
+        with contextlib.suppress(OSError):
+            folder_abs.rmdir()
+        self.refresh_index(parent)
+        return rel
+
+    def merge_notes(self, keep: str, merge_from: str, body: str | None = None,
+                    summary: str | None = None) -> dict:
+        """Merge `merge_from` into `keep`, rewrite incoming wikilinks across the vault, and remove `merge_from`.
+        Human-written blocks from both notes are preserved."""
+        keep_rel, src_rel = self.resolve(keep), self.resolve(merge_from)
+        if keep_rel == src_rel:
+            raise VaultError("cannot merge a note into itself")
+        for rel in (keep_rel, src_rel):
+            if PurePosixPath(rel).name == INDEX or self.is_leaf_folder(self.parent(rel)):
+                raise VaultError(f"'{rel}' cannot be merged (indexes, sources, and conversations are kept separate)")
+        keep_doc, src_doc = self.load(keep_rel), self.load(src_rel)
+        if src_doc.meta.get("author") == "human":
+            raise VaultError(f"{src_rel} is written by a human and cannot be removed by an agent merge")
+        if keep_doc.meta.get("author") == "human" and body is not None:
+            raise VaultError(f"{keep_rel} is written by a human; omit body to append instead of replacing")
+
+        if body is not None:
+            merged_body = body.strip()
+            if merged_body.startswith("---"):
+                raise VaultError("body must not contain frontmatter")
+            for block in md.human_blocks(keep_doc.body) + md.human_blocks(src_doc.body):
+                if block not in merged_body:
+                    raise VaultError(f"merged body must keep human-written block verbatim:\n{block}")
+            if not merged_body.startswith("# "):
+                merged_body = f"# {keep_doc.meta.get('title') or PurePosixPath(keep_rel).stem}\n\n{merged_body}"
+        else:
+            extra = re.sub(r"^#\s+[^\n]+\n*", "", src_doc.body.strip(), count=1).strip()
+            merged_body = keep_doc.body.rstrip() + (f"\n\n## Merged from {src_doc.meta.get('title') or PurePosixPath(src_rel).stem}\n\n{extra}\n" if extra else "\n")
+
+        if summary is not None:
+            self._check_summary(summary)
+            keep_doc.meta["summary"] = summary.strip()
+
+        # Merge list metadata (tags, related, sources) without duplicates or self-links.
+        keep_slug = PurePosixPath(keep_rel).stem
+        src_slug = PurePosixPath(src_rel).stem
+        for field_name in ("tags", "related", "sources"):
+            merged_items: list[str] = []
+            for item in list(keep_doc.meta.get(field_name) or []) + list(src_doc.meta.get(field_name) or []):
+                s = str(item).strip()
+                if field_name != "tags":
+                    target = s.strip("[]").split("|")[0].split("#")[0].strip().lower()
+                    if target in (keep_slug.lower(), src_slug.lower()):
+                        continue
+                if s and s not in merged_items:
+                    merged_items.append(s)
+            if merged_items:
+                keep_doc.meta[field_name] = merged_items
+        keep_doc.meta["updated"] = today()
+        keep_doc.body = merged_body
+        self._save(keep_rel, keep_doc)
+
+        # Rewrite incoming wikilinks pointing at src_slug -> keep_slug across non-human notes.
+        rewritten: list[str] = []
+        link_rx = re.compile(rf"\[\[{re.escape(src_slug)}((?:#[^\]|]+)?(?:\|[^\]]+)?)\]\]", re.IGNORECASE)
+        for path in list(self.backlinks(src_rel)):
+            if path == keep_rel or PurePosixPath(path).name == INDEX:
+                continue
+            doc = self.load(path)
+            if doc.meta.get("author") == "human":
+                continue
+            changed = False
+            new_body = link_rx.sub(lambda m: f"[[{keep_slug}{m.group(1)}]]", doc.body)
+            if new_body != doc.body:
+                # Never alter inside human blocks
+                if all(block in new_body for block in md.human_blocks(doc.body)):
+                    doc.body = new_body
+                    changed = True
+            for k, v in list(doc.meta.items()):
+                if isinstance(v, list):
+                    new_list = [link_rx.sub(lambda m: f"[[{keep_slug}{m.group(1)}]]", str(x)) if isinstance(x, str) else x for x in v]
+                    if new_list != v:
+                        doc.meta[k] = new_list
+                        changed = True
+                elif isinstance(v, str) and link_rx.search(v):
+                    doc.meta[k] = link_rx.sub(lambda m: f"[[{keep_slug}{m.group(1)}]]", v)
+                    changed = True
+            if changed:
+                doc.meta["updated"] = today()
+                self._save(path, doc)
+                rewritten.append(path)
+
+        old_folder = self._listing_folder(src_rel)
+        self._remove(src_rel)
+        if old_folder:
+            self.refresh_index(old_folder)
+        self._after_change(keep_rel)
+        return {"kept": keep_rel, "removed": src_rel, "rewritten": rewritten}
 
     def mark_outdated(self, ref: str, superseded_by: str | None = None) -> str:
         rel = self.resolve(ref)
@@ -877,7 +1035,7 @@ class Vault:
                 "chars": len(text) if text is not None else 0}
 
     def save_conversation(self, title: str, transcript: str, name: str | None = None,
-                          local_only: bool = False) -> dict:
+                          local_only: bool = False, keep_transcript: bool = True) -> dict:
         """Write a chat transcript to conversations/<year>/<month>/<slug>/ with its folder note, as a
         draft for the librarian to file. With `name`, a conversation saved before gets its new
         transcript and becomes a draft again."""
@@ -887,9 +1045,15 @@ class Vault:
             if doc.meta.get("type") != "conversation":
                 raise VaultError(f"{note} is not a conversation")
             self._write(f"{self.parent(note)}/transcript.md", transcript)
-            doc.meta.update(status="draft", updated=today(), ingest_attempts=0, chars=len(transcript))
+            doc.meta.update(status="draft", updated=today(), ingest_attempts=0, chars=len(transcript),
+                            extraction="done")
             if local_only:
                 doc.meta["local_only"] = True
+            if not keep_transcript:
+                doc.meta["keep_transcript"] = False
+            else:
+                doc.meta.pop("keep_transcript", None)
+            doc.meta.pop("transcript_kept", None)
             doc.meta.pop("filing_undone", None)  # saved again: the librarian may file it again
             self._save(note, doc)
             self._after_change(note)
@@ -914,10 +1078,22 @@ class Vault:
         }
         if local_only:
             meta["local_only"] = True
+        if not keep_transcript:
+            meta["keep_transcript"] = False
         note = f"{folder}/{slug}.md"
         self._save(note, md.Document(meta, f"# {title}\n\nSummary pending.\n"))
         self._after_change(note)
         return {"name": slug, "path": note, "updated": False}
+
+    def drop_transcript(self, ref: str) -> bool:
+        """Delete a filed conversation's transcript.md while keeping its summary note and distilled notes."""
+        rel = self.resolve(ref)
+        transcript = f"{self.parent(rel)}/transcript.md"
+        if not self.abs(transcript).is_file():
+            return False
+        self._remove(transcript)
+        self.set_meta(rel, transcript_kept=False, extraction="distilled")
+        return True
 
     # ------------------------------------------------------------------ reads
 

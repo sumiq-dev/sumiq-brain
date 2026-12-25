@@ -18,13 +18,14 @@ class Policy:
     mode: str = "ask"          # always: saved on leaving, or once it has been quiet | ask: offered on leaving | never
     min_turns: int = 3         # shorter conversations are neither saved nor offered
     idle_minutes: float = 10   # always: how long a conversation is quiet before it is saved
+    keep_transcript: bool = True  # false: drop transcript.md once the librarian finishes distilling notes
 
 
 def policy(settings: Settings, recipe=None) -> Policy:
     """The saving policy for a recipe's conversations: the settings, with the recipe's own `save` on top."""
     conf = settings.extras.get("conversations") or {}
     if not isinstance(conf, dict):
-        raise SettingsError("conversations: must be a mapping (save, min_turns, idle_minutes)")
+        raise SettingsError("conversations: must be a mapping (save, min_turns, idle_minutes, keep_transcript)")
     mode = getattr(recipe, "save", None) or conf.get("save", Policy.mode)
     if mode not in MODES:
         raise SettingsError(f"conversations.save must be one of {', '.join(MODES)}, not {mode!r}")
@@ -33,7 +34,10 @@ def policy(settings: Settings, recipe=None) -> Policy:
         idle = max(0.0, float(conf.get("idle_minutes", Policy.idle_minutes)))
     except (TypeError, ValueError):
         raise SettingsError("conversations.min_turns and conversations.idle_minutes must be numbers")
-    return Policy(mode, min_turns, idle)
+    keep_raw = conf.get("keep_transcript", Policy.keep_transcript)
+    if not isinstance(keep_raw, bool):
+        raise SettingsError("conversations.keep_transcript must be true or false")
+    return Policy(mode, min_turns, idle, keep_raw)
 
 # Things that must never reach the brain. Pattern matching can't catch every secret, but it catches
 # the ones that are recognizable as such.

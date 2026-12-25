@@ -324,7 +324,11 @@ export const api = {
   filing: (id: string) => request<FilingChange[] | null>(`/api/threads/${id}/filing`),
   filingDiff: (id: string, path: string) =>
     request<{ diff: string }>(`/api/threads/${id}/filing/diff?path=${encodeURIComponent(path)}`),
-  undoFiling: (id: string) => request<Undone>(`/api/threads/${id}/filing/undo`, { method: "POST" }),
+  undoFiling: (id: string, path?: string) =>
+    request<Undone>(`/api/threads/${id}/filing/undo`, {
+      method: "POST",
+      body: JSON.stringify({ path: path ?? null }),
+    }),
   gardener: () => request<GardenerState>("/api/gardener"),
   runGardener: () => request<{ running: boolean }>("/api/gardener/run", { method: "POST" }),
   gardenerDiff: (run: string, path: string) =>
@@ -376,6 +380,16 @@ export const api = {
     request<{ reverted: string[]; skipped: string[] }>(`/api/projects/${id}/revert`, {
       method: "POST",
       body: JSON.stringify({ path: path ?? null }),
+    }),
+  projectCommit: (id: string, message: string, paths?: string[]) =>
+    request<{ commit: string; branch: string | null; subject: string; summary: string }>(`/api/projects/${id}/commit`, {
+      method: "POST",
+      body: JSON.stringify({ message, paths: paths ?? null }),
+    }),
+  projectPush: (id: string, remote = "origin", branch?: string) =>
+    request<{ remote: string; branch: string; output: string }>(`/api/projects/${id}/push`, {
+      method: "POST",
+      body: JSON.stringify({ remote, branch: branch ?? null }),
     }),
   deleteThread: (id: string) => request<{ ok: boolean }>(`/api/threads/${id}`, { method: "DELETE" }),
   send: (id: string, text: string, attachments: string[] = []) =>

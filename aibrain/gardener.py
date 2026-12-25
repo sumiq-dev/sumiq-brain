@@ -25,7 +25,7 @@ import traceback
 from pathlib import PurePosixPath
 from typing import Callable
 
-from . import review
+from . import misses, review
 from .agents import run_agent
 from .engines import EngineError
 from .privacy import is_local_only
@@ -33,7 +33,8 @@ from .settings import Settings, SettingsError
 from .vault import INDEX, Vault, VaultError
 
 ACTOR = "agent:gardener"
-AGENT_KINDS = ("oversized-index", "broken-link", "long-summary", "root-note")  # what the agent is asked to fix
+AGENT_KINDS = ("oversized-index", "broken-link", "long-summary", "root-note",
+               "search-miss", "tiny-folder", "possible-duplicate", "possible-contradiction")
 MAX_TRIES = 2          # runs that may try the same problem
 MAX_ISSUES = 40        # problems handed to the agent in one run
 KEPT_REPORTS = 20
@@ -48,11 +49,18 @@ def schedule_hours(settings: Settings) -> float:
     """How often the gardener runs by itself (`gardener.every_hours` in the settings; 0 switches it off)."""
     conf = settings.extras.get("gardener") or {}
     if not isinstance(conf, dict):
-        raise SettingsError("gardener: must be a mapping (every_hours)")
+        raise SettingsError("gardener: must be a mapping (every_hours, allow_merges)")
     try:
         return max(0.0, float(conf.get("every_hours", EVERY_HOURS)))
     except (TypeError, ValueError):
         raise SettingsError("gardener.every_hours must be a number")
+
+
+def allow_merges(settings: Settings) -> bool:
+    """Whether the gardener may merge duplicates, consolidate tiny folders, and resolve contradictions
+    automatically (`gardener.allow_merges: true`, default false so duplicates are only proposed)."""
+    conf = settings.extras.get("gardener") or {}
+    return bool(conf.get("allow_merges", False)) if isinstance(conf, dict) else False
 
 
 def _log(msg: str) -> None:
@@ -65,12 +73,14 @@ def _key(issue: dict) -> str:
 
 def possible_duplicates(vault: Vault) -> list[dict]:
     """Notes that carry the same title (whatever the case, punctuation and word order): likely the same
-    subject written down twice. Listed for the user; whether to merge them is theirs to decide."""
+    subject written down twice. Listed as proposals (or merged when gardener.allow_merges is true)."""
     groups: dict[str, list[str]] = {}
     for e in vault.entries():
         if e.error or PurePosixPath(e.path).name == INDEX:
             continue
         if e.meta.get("type") in ("index", "source", "conversation", "journal"):
+            continue
+        if e.meta.get("status") == "outdated":
             continue
         words = sorted(re.findall(r"[a-z0-9]+", e.title.lower()))
         if words:
@@ -80,14 +90,93 @@ def possible_duplicates(vault: Vault) -> list[dict]:
             for _, paths in sorted(groups.items()) if len(paths) > 1]
 
 
+def tiny_folders(vault: Vault) -> list[dict]:
+    """Non-project, non-dated subfolders holding 0 or 1 notes and no child subfolders."""
+    found = []
+    for e in vault.entries():
+        if e.error or PurePosixPath(e.path).name != INDEX:
+            continue
+        folder = vault.parent(e.path)
+        parts = folder.split("/")
+        if folder == "." or len(parts) < 2:
+            continue
+        # Never treat top-level project folders or dated archive folders as tiny folders
+        if parts[0] in ("sources", "conversations", "journal", "inbox"):
+            continue
+        if parts[0] == "projects" and len(parts) == 2:
+            continue
+        abs_dir = vault.abs(folder)
+        if not abs_dir.is_dir():
+            continue
+        children = [c for c in abs_dir.iterdir() if not c.name.startswith(".") and c.name != INDEX]
+        subdirs = [c for c in children if c.is_dir()]
+        notes = [c for c in children if c.is_file() and c.suffix == ".md"]
+        if not subdirs and len(notes) <= 1:
+            found.append({"kind": "tiny-folder", "path": folder,
+                          "message": f"subfolder has only {len(notes)} note(s); consider moving it up and removing the folder"})
+    return sorted(found, key=lambda i: i["path"])
+
+
+def possible_contradictions(vault: Vault) -> list[dict]:
+    """Pairs of current notes in the same folder with high tag/title overlap (different titles) that
+    may supersede or contradict each other."""
+    by_folder: dict[str, list] = {}
+    for e in vault.entries():
+        if e.error or PurePosixPath(e.path).name == INDEX:
+            continue
+        if e.meta.get("type") in ("index", "source", "conversation", "journal"):
+            continue
+        if e.meta.get("status") == "outdated":
+            continue
+        by_folder.setdefault(vault.parent(e.path), []).append(e)
+    out = []
+    for folder, items in sorted(by_folder.items()):
+        if len(items) < 2 or folder.startswith(("sources/", "conversations/", "journal/")):
+            continue
+        for idx, a in enumerate(items):
+            a_words = set(re.findall(r"[a-z0-9]{3,}", a.title.lower()))
+            a_tags = {str(t).lower() for t in (a.meta.get("tags") or [])}
+            for b in items[idx + 1:]:
+                b_words = set(re.findall(r"[a-z0-9]{3,}", b.title.lower()))
+                if not a_words or not b_words or a_words == b_words:
+                    continue
+                b_tags = {str(t).lower() for t in (b.meta.get("tags") or [])}
+                word_overlap = len(a_words & b_words) / max(len(a_words | b_words), 1)
+                tag_overlap = len(a_tags & b_tags) >= 2 if (a_tags and b_tags) else False
+                if word_overlap >= 0.5 and (tag_overlap or len(a_words & b_words) >= 2):
+                    notes = sorted([a.path, b.path])
+                    out.append({
+                        "kind": "possible-contradiction",
+                        "path": notes[0],
+                        "notes": notes,
+                        "message": f"overlapping current notes {notes[0]} and {notes[1]}; check for contradictions or mark the older outdated",
+                    })
+    return out
+
+
+def miss_issues(vault: Vault, limit: int = 10) -> list[dict]:
+    """Navigated search misses: notes agents failed to find by navigating indexes."""
+    out = []
+    for row in misses.summary(vault):
+        if row["navigated"] <= 0:
+            continue
+        queries = ", ".join(f'"{q}"' for q in row["queries"][:3])
+        tried = ", ".join(row["tried"][:4])
+        out.append({
+            "kind": "search-miss",
+            "path": row["note"],
+            "message": f"reached {row['navigated']}x only by search ({queries}) after reading {tried}",
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _splittable(vault: Vault, index: str) -> bool:
-    """Whether an oversized index can be brought under the limit by moving notes into subfolders.
-    Subfolders and source/conversation folders can't be moved (yet), so only plain notes count."""
+    """Whether an oversized index has at least two children that can be grouped into subfolders."""
     folder = vault.abs(vault.parent(index))
-    fixed = sum(1 for child in folder.iterdir() if child.is_dir() and not child.name.startswith("."))
-    notes = sum(1 for child in folder.iterdir()
-                if child.is_file() and child.suffix == ".md" and child.name != INDEX)
-    return notes >= 2 and fixed < vault.config.limits.index_max_entries
+    children = [c for c in folder.iterdir() if not c.name.startswith(".") and c.name != INDEX]
+    return len(children) >= 2
 
 
 TASK = """\
@@ -144,13 +233,23 @@ class Gardener:
         except SettingsError:
             return self.settings.local_only_paths
 
-    def survey(self) -> dict:
+    def survey(self, merge_mode: bool | None = None) -> dict:
         """What a run would start from, without changing anything: the problems, which of them the agent
         would be asked to fix, which are left alone (and why), and the proposals."""
         tries = self._state()["tries"]
         blocked = self._blocked_paths()
+        can_merge = allow_merges(self.settings) if merge_mode is None else merge_mode
         with self.vault.lock:
-            issues = self.vault.check()
+            issues = list(self.vault.check())
+            issues.extend(miss_issues(self.vault))
+            dups = possible_duplicates(self.vault)
+            contras = possible_contradictions(self.vault)
+            if can_merge:
+                issues.extend(tiny_folders(self.vault))
+                for d in dups:
+                    issues.append({"kind": "possible-duplicate", "path": d["notes"][0],
+                                   "message": f"{d['message']} ({', '.join(d['notes'])})"})
+                issues.extend(contras)
             work, left = [], []
             for issue in issues:
                 if issue["kind"] == "stale-index":
@@ -161,27 +260,28 @@ class Gardener:
                 elif blocked and is_local_only(issue["path"], blocked):
                     reason = "restricted to local models (privacy.local_only_paths)"
                 elif issue["kind"] == "oversized-index" and not _splittable(self.vault, issue["path"]):
-                    reason = "its entries are folders, which can't be moved yet"
+                    reason = "too few entries to split"
                 elif tries.get(_key(issue), 0) >= MAX_TRIES:
                     reason = "tried before without success, or you took the fix back"
                 (left if reason else work).append({**issue, **({"reason": reason} if reason else {})})
+            proposals = [] if can_merge else dups
             return {"issues": issues, "stale": sum(1 for i in issues if i["kind"] == "stale-index"),
                     "work": work[:MAX_ISSUES], "left": left + work[MAX_ISSUES:],
-                    "proposals": possible_duplicates(self.vault)}
+                    "proposals": proposals}
 
-    def run_once(self) -> dict:
+    def run_once(self, merge_mode: bool | None = None) -> dict:
         """One gardening run. Returns its report (also kept for `reports`)."""
         if not self._running.acquire(blocking=False):
             raise RuntimeError("the gardener is already running")
         try:
-            return self._run()
+            return self._run(merge_mode=merge_mode)
         finally:
             self._running.release()
 
-    def _run(self) -> dict:
+    def _run(self, merge_mode: bool | None = None) -> dict:
         started = dt.datetime.now().astimezone()
         run = started.strftime("%Y-%m-%d-%H%M%S")
-        before = self.survey()
+        before = self.survey(merge_mode=merge_mode)
         report = {"run": run, "started": started.isoformat(timespec="seconds"), "status": "tidy",
                   "found": len(before["issues"]), "fixed": 0, "left": before["left"],
                   "proposals": before["proposals"], "detail": "", "changed": False, "undone": False}
@@ -197,7 +297,21 @@ class Gardener:
                 for issue in before["work"]:
                     state["tries"][_key(issue)] = state["tries"].get(_key(issue), 0) + 1
                 report["detail"] = self._tend(run, before["work"])
-            after = self.survey()
+                # Dismiss a search-miss only when the gardener actually edited that note or added a link to it.
+                changes_made = review.job_changes(self.vault, ACTOR, job(run)) or []
+                if changes_made and not report["detail"].startswith("failed: "):
+                    changed_paths = {c["path"] for c in changes_made}
+                    with self.vault.lock:
+                        for issue in before["work"]:
+                            if issue["kind"] != "search-miss":
+                                continue
+                            target = issue["path"]
+                            if target in changed_paths or any(
+                                target in {p for _, p in self.vault.outgoing(cp) if p}
+                                for cp in changed_paths if self.vault.abs(cp).is_file()
+                            ):
+                                misses.dismiss(self.vault, target)
+            after = self.survey(merge_mode=merge_mode)
             open_keys = {_key(i) for i in after["issues"]}
             report["fixed"] = sum(1 for i in before["issues"] if _key(i) not in open_keys)
             still = [i for i in after["work"] + after["left"] if i["kind"] in AGENT_KINDS]

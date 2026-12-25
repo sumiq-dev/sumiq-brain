@@ -72,20 +72,23 @@ agents:
 
 # When chats go into the brain on their own. The Save button and asking the agent always work.
 # conversations:
-#   save: ask          # always: saved when you leave them, or after idle_minutes | ask: offered | never
-#   min_turns: 3       # shorter chats are left alone
-#   idle_minutes: 10   # with "always": how long a chat is quiet before it is saved
+#   save: ask               # always: saved when you leave them, or after idle_minutes | ask: offered | never
+#   min_turns: 3            # shorter chats are left alone
+#   idle_minutes: 10        # with "always": how long a chat is quiet before it is saved
+#   keep_transcript: true   # false: drop transcript.md after the librarian finishes distilling notes
 
 # The gardener keeps the vault tidy: refreshes indexes, splits ones that got too long, repairs links.
 # It calls a model only when the vault's check finds something. Model: agents.gardener above.
 # gardener:
-#   every_hours: 24    # 0: only when you start it (Gardener in the Brain view, or `brain garden`)
+#   every_hours: 24         # 0: only when you start it (Gardener in the Brain view, or `brain garden`)
+#   allow_merges: false     # true: also consolidate tiny folders, merge duplicates, and resolve contradictions
 
 # Projects (Projects in the chat's sidebar) are folders of code inside one folder. In Docker that is
 # /workspaces (./data/workspaces on your machine). Running without Docker, point it at your repositories.
 # projects:
-#   root: ~/repos              # where new and cloned projects are made
-#   roots: [~/work, ~/code]    # other folders whose subfolders can be added as projects
+#   root: ~/repos                 # where new and cloned projects are made
+#   roots: [~/work, ~/code]       # other folders whose subfolders can be added as projects
+#   auto_refresh_commits: 0       # >0: automatically refresh a project's code map after N commits
 
 # Paths in the vault that cloud providers may never read, search or write (local models only).
 # privacy:

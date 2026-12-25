@@ -242,6 +242,47 @@ class Runtime:
         run = self.start(thread["id"], self.projects.map_prompt(project))
         return {"thread": thread["id"], "run": run.id}
 
+    def auto_refresh_commits(self) -> int:
+        """Threshold of commits since last code map before auto-refreshing (`projects.auto_refresh_commits`, 0 = off)."""
+        conf = self.settings.extras.get("projects")
+        if not isinstance(conf, dict):
+            return 0
+        try:
+            return max(0, int(conf.get("auto_refresh_commits") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def maybe_auto_refresh_map(self, pid: str) -> dict | None:
+        """If `projects.auto_refresh_commits` is set and the project's code map is behind by at least
+        that many commits, start a background code-map refresh."""
+        threshold = self.auto_refresh_commits()
+        if threshold <= 0:
+            return None
+        try:
+            project = self.projects.get(pid)
+            if not self.projects.has_map(project):
+                return None
+            status = self.projects.status(project)
+            behind = status.get("commits_since_map")
+            if status.get("offline") or status.get("missing") or behind is None or behind < threshold:
+                return None
+            with self._lock:
+                if self._mapping.get(pid) in self._active:
+                    return None
+            return self.map_project(pid)
+        except Exception:
+            return None
+
+    def commit_project(self, pid: str, message: str, paths: list[str] | None = None) -> dict:
+        result = self.projects.commit(pid, message, paths)
+        refreshed = self.maybe_auto_refresh_map(pid)
+        if refreshed:
+            result["map_refresh"] = refreshed
+        return result
+
+    def push_project(self, pid: str, remote: str = "origin", branch: str | None = None) -> dict:
+        return self.projects.push(pid, remote, branch)
+
     # ------------------------------------------------------------------- threads
 
     def new_thread(self, recipe_id: str, opts: dict | None = None) -> dict:
@@ -312,9 +353,11 @@ class Runtime:
             raise ValueError("there is nothing to save yet")
         recipe = self.recipes.get(thread["recipe"])
         text = saving.transcript(thread["title"], items, recipe.name if recipe else thread["recipe"])
+        keep = self._policy(thread).keep_transcript
         with self.vault.lock, self.vault.transaction("agent:chat", f"save conversation {thread['title']}"):
             saved = self.vault.save_conversation(thread["title"], text, thread["saved_to_brain"],
-                                                 local_only=bool(thread["state"].get("touched_local_only")))
+                                                 local_only=bool(thread["state"].get("touched_local_only")),
+                                                 keep_transcript=keep)
         state = thread["state"]
         state["saved_seq"] = items[-1]["seq"]
         self.store.update_thread(thread_id, touch=False, state=state, saved_to_brain=saved["name"])
@@ -384,9 +427,12 @@ class Runtime:
     def filing_diff(self, thread_id: str, path: str) -> str:
         return review.diff(self.vault, self._filed(thread_id), path)
 
-    def undo_filing(self, thread_id: str) -> dict:
-        """Put the notes back as they were before the last filing. The transcript stays in the brain."""
+    def undo_filing(self, thread_id: str, path: str | None = None) -> dict:
+        """Put all notes (or a single note when `path` is given) back as they were before the last filing."""
         name = self._filed(thread_id)
+        if path:
+            result = review.undo_note(self.vault, name, path)
+            return {**result, "saved": self.saved(self.store.thread(thread_id))}
         result = review.undo(self.vault, name)
         self._filing.pop(name, None)
         return {**result, "saved": self.saved(self.store.thread(thread_id))}

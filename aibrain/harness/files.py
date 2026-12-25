@@ -43,8 +43,8 @@ def clip(text: str, limit: int = MAX_RESULT_CHARS) -> str:
     return f"{text[:half]}\n\n… [{len(text) - limit} characters omitted] …\n\n{text[-half:]}"
 
 
-def _git_raw(folder: Path, *args: str, timeout: float = 15.0) -> tuple[int, str] | None:
-    """Run git in `folder` returning (returncode, raw_stdout) without stripping leading spaces."""
+def _git_run(folder: Path, *args: str, timeout: float = 15.0) -> tuple[int, str, str] | None:
+    """Run git in `folder` returning (returncode, stdout, stderr)."""
     if args[0] != "init" and not (folder / ".git").exists():
         return None
     try:
@@ -53,7 +53,13 @@ def _git_raw(folder: Path, *args: str, timeout: float = 15.0) -> tuple[int, str]
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return done.returncode, done.stdout
+    return done.returncode, done.stdout, done.stderr
+
+
+def _git_raw(folder: Path, *args: str, timeout: float = 15.0) -> tuple[int, str] | None:
+    """Run git in `folder` returning (returncode, raw_stdout) without stripping leading spaces."""
+    res = _git_run(folder, *args, timeout=timeout)
+    return None if res is None else (res[0], res[1])
 
 
 def _git(folder: Path, *args: str, timeout: float = 15.0) -> str | None:
@@ -583,3 +589,48 @@ class LocalFiles:
             except FilesError:
                 skipped.append(item["path"])
         return {"reverted": reverted, "skipped": skipped}
+
+    def op_repo_commit(self, folder: str, message: str, paths: list[str] | None = None) -> dict:
+        """Stage changes (all or selected paths) and create a git commit under the user's git identity."""
+        where = self._folder(folder)
+        if not (where / ".git").exists():
+            raise FilesError("this folder is not a git repository")
+        msg = " ".join(str(message or "").strip().splitlines()).strip()
+        if not msg:
+            raise FilesError("commit message cannot be empty")
+        if paths:
+            rels = [self._path([str(where)], p).relative_to(where).as_posix() for p in paths]
+            add_res = _git_run(where, "add", "--", *rels)
+        else:
+            add_res = _git_run(where, "add", "-A")
+        if add_res is None or add_res[0] != 0:
+            raise FilesError((add_res[2] if add_res else "git add failed").strip() or "git add failed")
+        staged = _git_run(where, "diff", "--cached", "--name-only")
+        if staged is None or not staged[1].strip():
+            raise FilesError("nothing to commit")
+        res = _git_run(where, "commit", "-m", msg)
+        if res is None or res[0] != 0:
+            err = ((res[2] or res[1]) if res else "git commit failed").strip()
+            raise FilesError(clip(err or "git commit failed", 1000))
+        sha = _git(where, "rev-parse", "--short", "HEAD") or ""
+        branch = _git(where, "branch", "--show-current") or None
+        return {"commit": sha, "branch": branch, "subject": msg,
+                "summary": clip((res[1] or "").strip(), 1000)}
+
+    def op_repo_push(self, folder: str, remote: str = "origin", branch: str | None = None) -> dict:
+        """Push the repository's current branch to `remote` using existing git credentials."""
+        where = self._folder(folder)
+        if not (where / ".git").exists():
+            raise FilesError("this folder is not a git repository")
+        cur_branch = branch or _git(where, "branch", "--show-current")
+        if not cur_branch:
+            raise FilesError("HEAD is detached; specify a branch to push")
+        remote_name = (remote or "origin").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", remote_name):
+            raise FilesError(f"invalid remote name '{remote_name}'")
+        res = _git_run(where, "push", "-u", remote_name, cur_branch, timeout=120.0)
+        if res is None or res[0] != 0:
+            err = ((res[2] or res[1]) if res else "git push failed").strip()
+            raise FilesError(clip(err or "git push failed", 1000))
+        out = ((res[1] or "") + ("\n" + res[2] if res[2] else "")).strip()
+        return {"remote": remote_name, "branch": cur_branch, "output": clip(out or "pushed", 1000)}

@@ -295,6 +295,24 @@ class Projects:
         except FilesError as e:
             raise ProjectError(str(e))
 
+    def commit(self, pid: str, message: str, paths: list[str] | None = None) -> dict:
+        """Stage and commit changes in a project's repository."""
+        project = self.get(pid)
+        try:
+            return self.files(project.machine).call("repo_commit", {
+                "folder": str(project.folder), "message": message, "paths": paths})
+        except FilesError as e:
+            raise ProjectError(str(e))
+
+    def push(self, pid: str, remote: str = "origin", branch: str | None = None) -> dict:
+        """Push a project's current branch to its remote."""
+        project = self.get(pid)
+        try:
+            return self.files(project.machine).call("repo_push", {
+                "folder": str(project.folder), "remote": remote, "branch": branch})
+        except FilesError as e:
+            raise ProjectError(str(e))
+
     # -------------------------------------------------------------- what is shown
 
     def has_map(self, project: Project) -> bool:

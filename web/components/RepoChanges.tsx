@@ -130,6 +130,8 @@ export function RepoChanges({
   const [state, setState] = useState<RepoChangesState | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const box = usePopover(open, setOpen);
 
   const load = useCallback(() => {
@@ -155,8 +157,40 @@ export function RepoChanges({
   const revertAll = async () => {
     if (!confirm(`Revert all ${count} uncommitted ${count === 1 ? "file" : "files"} back to HEAD?`)) return;
     setBusy(true);
+    setNotice(null);
     try {
       await api.projectRevert(projectId);
+      load();
+    } catch (e) {
+      onFail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const commit = async () => {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.projectCommit(projectId, trimmed);
+      setMessage("");
+      setNotice(`Committed ${res.commit}: ${res.subject}`);
+      load();
+    } catch (e) {
+      onFail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const push = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.projectPush(projectId);
+      setNotice(`Pushed ${res.branch} to ${res.remote}`);
       load();
     } catch (e) {
       onFail(e);
@@ -196,10 +230,38 @@ export function RepoChanges({
               ))}
             </ul>
           )}
+          {count > 0 && (
+            <div className="repo-commit">
+              <input
+                type="text"
+                className="repo-commit-input"
+                placeholder="Commit message…"
+                aria-label="Commit message"
+                value={message}
+                disabled={disabled || busy}
+                onChange={(e) => setMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && message.trim()) {
+                    e.preventDefault();
+                    void commit();
+                  }
+                }}
+              />
+              <button className="btn small" onClick={commit} disabled={disabled || busy || !message.trim()}>
+                Commit
+              </button>
+            </div>
+          )}
+          {notice && <p className="saved-text">{notice}</p>}
           <div className="filing-actions repo-actions">
             <button className="btn small" onClick={load} disabled={loading}>
               Refresh
             </button>
+            {state.branch && (
+              <button className="btn small" onClick={push} disabled={disabled || busy}>
+                Push
+              </button>
+            )}
             {count > 0 && (
               <button className="btn small" onClick={revertAll} disabled={disabled || busy}>
                 Revert all

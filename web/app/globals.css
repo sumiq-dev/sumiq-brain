@@ -811,6 +811,9 @@ p.err::before { background: var(--shu); }
 .folder-browser code { font: 400 12px/1.4 var(--font-readout); background: var(--fill-active); border-radius: 5px; padding: 1px 5px; }
 .project-source { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14px; color: var(--ink-2); }
 .project-source label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.repo-commit { display: flex; gap: 8px; margin-top: 10px; }
+.repo-commit-input { flex: 1; min-width: 0; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--canvas); color: var(--ink); font: 400 13px/1.4 var(--font-body); padding: 6px 9px; }
+.repo-commit-input:focus { outline: none; border-color: var(--accent); }
 
 /* narrower screens: a slimmer sidebar */
 @media (max-width: 1100px) {

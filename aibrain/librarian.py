@@ -250,6 +250,8 @@ class Librarian:
 
     def _finish(self, name: str, attempts: int | None = None, usage: dict | None = None):
         """Release the claim and record the attempt, the usage and which notes the source fed."""
+        conv_conf = self.settings.extras.get("conversations")
+        keep_setting = conv_conf.get("keep_transcript", True) if isinstance(conv_conf, dict) else True
         with self.vault.lock, self.vault.transaction(ACTOR, f"finish filing {name}"):
             fields = {"filing_since": None}
             if attempts is not None:
@@ -258,7 +260,12 @@ class Librarian:
             if usage is not None:
                 self.vault.append_log("usage", usage)
             notes = self.vault.sync_source_notes(name)
-            done = self.vault.entry(self.vault.resolve(name)).meta.get("status") != "draft"
+            meta = self.vault.entry(self.vault.resolve(name)).meta
+            done = meta.get("status") != "draft"
+            if done and meta.get("type") == "conversation":
+                keep = meta.get("keep_transcript", keep_setting)
+                if keep is False:
+                    self.vault.drop_transcript(name)
         return notes, done
 
     def _park_failed(self, rel: str, reason: str) -> None:

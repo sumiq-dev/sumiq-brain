@@ -92,6 +92,20 @@ class RepoRevert(BaseModel):
     path: str | None = None
 
 
+class RepoCommit(BaseModel):
+    message: str
+    paths: list[str] | None = None
+
+
+class RepoPush(BaseModel):
+    remote: str = "origin"
+    branch: str | None = None
+
+
+class UndoFiling(BaseModel):
+    path: str | None = None
+
+
 class SaveRecipe(BaseModel):
     id: str
     name: str = ""
@@ -362,6 +376,24 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         except ProjectError as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/api/projects/{pid}/commit", dependencies=api)
+    def project_commit(pid: str, body: RepoCommit):
+        try:
+            return runtime.commit_project(pid, body.message, body.paths)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/projects/{pid}/push", dependencies=api)
+    def project_push(pid: str, body: RepoPush | None = None):
+        try:
+            return runtime.push_project(pid, body.remote if body else "origin", body.branch if body else None)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except ProjectError as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/providers", dependencies=api)
     def providers():
         chat = runtime.settings.agents.get("chat") or runtime.settings.agents.get("default") or {}
@@ -502,8 +534,8 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         return {"diff": filing_call(runtime.filing_diff, tid, path)}
 
     @app.post("/api/threads/{tid}/filing/undo", dependencies=api)
-    def undo_filing(tid: str):
-        return filing_call(runtime.undo_filing, tid)
+    def undo_filing(tid: str, body: UndoFiling | None = None):
+        return filing_call(runtime.undo_filing, tid, body.path if body else None)
 
     # The gardener: what its runs found and changed, starting one, taking one back (see gardener.py).
     @app.get("/api/gardener", dependencies=api)

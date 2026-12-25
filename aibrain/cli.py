@@ -71,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--provider", help="override the configured provider")
         p.add_argument("--model", help="override the configured model")
         p.add_argument("--import-root", action="append", type=Path, default=[])
+        if name == "ask":
+            p.add_argument("--fanout", action="store_true",
+                           help="search multiple top-level/project branches in parallel and merge findings")
+            p.add_argument("--branch", action="append", default=[],
+                           help="branch folder for --fanout (repeatable; default: auto-select)")
         p.set_defaults(role=role)
 
     for name, desc in (("ingest", "file everything waiting in the inbox, then stop"),
@@ -90,6 +95,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--provider", help="override the configured provider")
     p.add_argument("--model", help="override the configured model")
     p.add_argument("--dry-run", action="store_true", help="only say what a run would do")
+    p.add_argument("--merge", action="store_true",
+                   help="also consolidate tiny folders, merge duplicates, and check contradictions")
+
+    p = sub.add_parser("import", help="bulk-import a folder of files with cost estimates and resume")
+    p.add_argument("source", type=Path, nargs="?", help="folder of files to import")
+    p.add_argument("--vault", type=Path, default=default_vault, required=default_vault is None)
+    p.add_argument("--config", type=Path, help="settings file (default: $BRAIN_CONFIG)")
+    p.add_argument("--provider", help="override the configured provider")
+    p.add_argument("--model", help="override the configured model")
+    p.add_argument("--estimate", action="store_true", help="only scan and estimate tokens and USD cost")
+    p.add_argument("--resume", metavar="BATCH_ID", help="resume a previous bulk-import batch")
+    p.add_argument("--list", action="store_true", help="list previous bulk-import batches")
+    p.add_argument("--extract-only", action="store_true", help="only copy and extract text without calling an LLM")
+    p.add_argument("--limit", type=int, help="maximum files to process in this invocation")
+    p.add_argument("--max-cost", type=float, help="stop once estimated USD spend reaches this limit")
+    p.add_argument("--json", action="store_true", help="print results as JSON")
 
     p = sub.add_parser("connect", help="give the app access to folders on this machine (the connector)")
     p.add_argument("url", nargs="?", help="the app's address, e.g. http://localhost:3000")
@@ -182,12 +203,16 @@ def main(argv: list[str] | None = None) -> int:
             serve(runtime, args.harness_host, args.harness_port)
 
         elif args.command in ("ask", "run"):
-            from .agents import run_agent
+            from .agents import fanout_ask, run_agent
             from .engines import EngineError
             settings = Settings.load(args.config)
             try:
-                result = run_agent(args.role, args.prompt, Vault(args.vault), settings, args.provider,
-                                   args.model, args.import_root + _env_roots())
+                if args.command == "ask" and getattr(args, "fanout", False):
+                    result = fanout_ask(args.prompt, Vault(args.vault), settings, args.provider, args.model,
+                                        branches=args.branch or None)
+                else:
+                    result = run_agent(args.role, args.prompt, Vault(args.vault), settings, args.provider,
+                                       args.model, args.import_root + _env_roots())
             except EngineError as e:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
@@ -281,14 +306,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "garden":
             from .gardener import Gardener
             gardener = Gardener(Vault(args.vault), Settings.load(args.config), args.provider, args.model)
+            merge_mode = True if args.merge else None
             if args.dry_run:
-                survey = gardener.survey()
+                survey = gardener.survey(merge_mode=merge_mode)
                 print(f"{survey['stale']} index(es) to refresh, {len(survey['work'])} problem(s) to fix")
                 for i in survey["work"]:
                     print(f"  fix   [{i['kind']}] {i['path']}: {i['message']}")
                 left, proposals = survey["left"], survey["proposals"]
             else:
-                report = gardener.run_once()
+                report = gardener.run_once(merge_mode=merge_mode)
                 print(f"{report['status']}: {report['fixed']} of {report['found']} problem(s) fixed"
                       + (f" (run {report['run']})" if report["changed"] else ""))
                 if report["detail"]:
@@ -299,6 +325,60 @@ def main(argv: list[str] | None = None) -> int:
             for p_ in proposals:
                 print(f"  look  {p_['message']}: {', '.join(p_['notes'])}")
             return 0 if args.dry_run or report["status"] in ("tidy", "fixed") else 1
+
+        elif args.command == "import":
+            from .bulk import BulkImporter, list_batches
+            vault = Vault(args.vault)
+            if args.list:
+                batches = list_batches(vault)
+                if args.json:
+                    print(json.dumps(batches, ensure_ascii=False, indent=1))
+                elif not batches:
+                    print("no bulk import batches")
+                else:
+                    for b in batches:
+                        summary = ", ".join(f"{k}={v}" for k, v in sorted(b["counts"].items()))
+                        print(f"{b['id']}  {b['total']} files ({summary})  ${b['spent_usd']:.2f}  {b['source_dir']}")
+                return 0
+            importer = BulkImporter(vault, Settings.load(args.config), args.provider, args.model)
+            if args.resume:
+                batch_id = args.resume
+                state = importer.load(batch_id)
+            else:
+                if not args.source:
+                    print("error: pass a source folder, --resume <batch-id>, or --list", file=sys.stderr)
+                    return 1
+                state = importer.plan(args.source, save=not args.estimate)
+                batch_id = state["id"]
+            est = state["estimate"]
+            if args.estimate:
+                if args.json:
+                    print(json.dumps({"id": batch_id, "model": state["model"], **est}, ensure_ascii=False, indent=1))
+                else:
+                    print(f"{est['total_files']} files ({est['to_import']} to import, {est['duplicates']} duplicates), "
+                          f"~{(est['input_tokens'] + est['output_tokens']) / 1_000_000:.2f}M tokens, "
+                          f"~${est['cost_usd']:.2f} with {state['model']}")
+                return 0
+            if not args.json:
+                print(f"batch {batch_id}: {est['to_import']} to import ({est['duplicates']} duplicates), "
+                      f"est. ~${est['cost_usd']:.2f} with {state['model']}", flush=True)
+
+            def on_progress(idx: int, total: int, item: dict) -> None:
+                if not args.json:
+                    src = f" -> [[{item['source']}]]" if item.get("source") else ""
+                    print(f"[{idx}/{total}] {item['status']:<10} {item['rel']}{src}", flush=True)
+
+            result = importer.run(batch_id, extract_only=args.extract_only, max_cost_usd=args.max_cost,
+                                  limit=args.limit, progress=on_progress)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=1))
+            else:
+                counts = ", ".join(f"{k}={v}" for k, v in sorted(result["counts"].items()))
+                print(f"\nbatch {result['id']}: {counts} (spent ~${result['spent_usd']:.2f})"
+                      + (f"; stopped: {result['stopped']}" if result["stopped"] else ""))
+                if not result["done"]:
+                    print(f"resume with: brain import --resume {result['id']}")
+            return 0 if result["done"] or not result["stopped"] else 1
 
         elif args.command in ("chat", "harness"):
             from .harness.cli import run_chat, runtime_for

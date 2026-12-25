@@ -179,6 +179,30 @@ def diff(vault: Vault, name: str, path: str) -> str:
         return _diff(vault, find(vault, name), path)
 
 
+def undo_note(vault: Vault, name: str, path: str, actor: str = "user") -> dict:
+    """Take back a single note from the last filing, leaving the rest of the filing intact."""
+    with vault.lock, vault.transaction(actor, f"undo filing of {name} ({path})"):
+        work = find(vault, name)
+        if work is None:
+            raise VaultError("this filing can't be undone: the brain's history doesn't have it")
+        note = vault.resolve(name)
+        rel = vault.norm(path)
+        if rel == note or rel.startswith(_folder(vault, name)):
+            raise VaultError("use full Undo filing to take back the conversation itself")
+        if rel not in work.spans:
+            raise VaultError(f"'{rel}' was not changed by this filing")
+        before, after = work.spans[rel]
+        old, new = vault.git.blob(before, rel), vault.git.blob(after, rel)
+        if old == new:
+            return {"restored": [], "skipped": []}
+        if _current(vault, rel) != new:
+            return {"restored": [], "skipped": [rel]}
+        vault.restore(rel, old)
+        vault.refresh_all()
+        vault.sync_source_notes(name)
+    return {"restored": [rel], "skipped": []}
+
+
 def undo(vault: Vault, name: str, actor: str = "user") -> dict:
     """Take the last filing back: every note it touched is as before, the conversation is unfiled again
     (its transcript stays), and it is not filed again until the user asks. Returns the notes put back

@@ -322,6 +322,46 @@ def _move_note(vault, args, ctx):
     return f"moved to {vault.move_note(args['name'], args['folder'])}"
 
 
+@tool("move_folder",
+      "Move a subfolder (or source/conversation folder) into another folder. Links keep working because names are unique.",
+      {"folder": {**STR, "description": "Folder path to move, e.g. 'topics/old-sub'"},
+       "dest_parent": {**STR, "description": "Existing parent folder to move it into, e.g. 'topics/archive'"}},
+      ["folder", "dest_parent"], writes=True,
+      message=lambda a: f"move folder {a['folder']} to {a['dest_parent']}")
+def _move_folder(vault, args, ctx):
+    ctx.check_access(vault.norm(args["folder"]))
+    ctx.check_access(vault.norm(args["dest_parent"]))
+    return f"moved folder to {vault.move_folder(args['folder'], args['dest_parent'])}"
+
+
+@tool("remove_folder",
+      "Remove an empty non-top-level subfolder (containing only index.md) after moving its notes elsewhere.",
+      {"folder": {**STR, "description": "Empty subfolder path to remove"}},
+      ["folder"], writes=True,
+      message=lambda a: f"remove empty folder {a['folder']}")
+def _remove_folder(vault, args, ctx):
+    ctx.check_access(vault.norm(args["folder"]))
+    return f"removed folder {vault.remove_folder(args['folder'])}"
+
+
+@tool("merge_notes",
+      "Merge a duplicate note (`merge_from`) into `keep`, rewriting incoming wikilinks and removing `merge_from`. "
+      "Preserves human blocks and merges tags/related/sources.",
+      {"keep": {**STR, "description": "Name or path of the note to keep"},
+       "merge_from": {**STR, "description": "Name or path of the duplicate note to absorb and remove"},
+       "body": {**STR, "description": "Optional merged markdown body without frontmatter (default: appends source body)"},
+       "summary": {**STR, "description": "Optional updated one-line summary for the kept note"}},
+      ["keep", "merge_from"], writes=True,
+      message=lambda a: f"merge {a['merge_from']} into {a['keep']}")
+def _merge_notes(vault, args, ctx):
+    for key in ("keep", "merge_from"):
+        p = vault.resolve(args[key])
+        ctx.check_access(p, vault.entry(p).meta if p in vault._entries else None)
+    r = vault.merge_notes(args["keep"], args["merge_from"], args.get("body"), args.get("summary"))
+    extra = f"; rewrote links in {len(r['rewritten'])} note(s)" if r["rewritten"] else ""
+    return f"merged {r['removed']} into {r['kept']}{extra}"
+
+
 @tool("mark_outdated",
       "Mark a note as outdated instead of deleting it, optionally pointing to the note that replaces it.",
       {"name": STR, "superseded_by": {**STR, "description": "Name of the newer note"}},

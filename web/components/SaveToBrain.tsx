@@ -76,6 +76,22 @@ export function SaveToBrain({
     }
   };
 
+  const undoNote = async (c: FilingChange) => {
+    const ask = `Put "${c.title}" back as it was before this filing? The other filed notes stay as they are.`;
+    if (!confirm(ask)) return;
+    setBusy(true);
+    try {
+      const result = await api.undoFiling(threadId, c.path);
+      setUndone(result);
+      onChange(result.saved);
+      setChanges((prev) => (prev ? prev.filter((item) => item.path !== c.path) : prev));
+    } catch (e) {
+      onFail(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // The librarian works in the background: ask how far it is until it is done.
   const report = useRef({ onChange, onFail });
   useEffect(() => {
@@ -189,6 +205,8 @@ export function SaveToBrain({
                     key={c.path}
                     change={c}
                     loadDiff={() => api.filingDiff(threadId, c.path).then((d) => d.diff)}
+                    onUndo={() => undoNote(c)}
+                    disabled={disabled || busy}
                     onFail={onFail}
                   />
                 ))}

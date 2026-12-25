@@ -7,12 +7,15 @@ Images (PNG, JPEG, WebP, TIFF, BMP, GIF) are read locally with tesseract when in
 
 from __future__ import annotations
 
+import base64
+import json
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.request
 import zipfile
 from functools import lru_cache
 from html.parser import HTMLParser
@@ -26,6 +29,8 @@ TEXT_EXTENSIONS = {
     ".go", ".rs", ".rb", ".php", ".swift", ".lua", ".sh", ".sql", ".gd", ".shader",
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".opus", ".wma"}
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 MAX_SHEET_ROWS = 2000
 MAX_OCR_PAGES = 50
 MIN_PAGE_CHARS = 15  # PDF pages with fewer non-whitespace chars are treated as scanned images
@@ -52,7 +57,9 @@ def extract_text(path: Path) -> str | None:
         if handler:
             text = handler(path)
         elif ext in IMAGE_EXTENSIONS:
-            text = _ocr_image(path)
+            text = _extract_image(path)
+        elif ext in AUDIO_EXTENSIONS or ext in VIDEO_EXTENSIONS:
+            text = _transcribe_media(path)
         elif ext in TEXT_EXTENSIONS or guess_mime(path).startswith("text/"):
             text = _read_text(path)
         else:
@@ -109,6 +116,108 @@ def _ocr_image(path: Path, timeout: int = 60) -> str | None:
         return None
     text = proc.stdout.strip()
     return text or None
+
+
+def _extract_image(path: Path) -> str | None:
+    """Extract text from an image with local Tesseract OCR, plus optional vision model description
+    when BRAIN_VISION_URL + BRAIN_VISION_MODEL are configured (e.g. a local Ollama vision model)."""
+    ocr = _ocr_image(path)
+    vision = _describe_image(path) if (not ocr or len(ocr.strip()) < 20) else None
+    parts = []
+    if vision:
+        parts.append(f"## Image description\n\n{vision}")
+    if ocr:
+        parts.append(f"## Extracted text (OCR)\n\n{ocr}" if vision else ocr)
+    return "\n\n".join(parts) if parts else None
+
+
+def _describe_image(path: Path, timeout: int = 60) -> str | None:
+    """Optional vision description through an OpenAI-compatible chat/completions endpoint
+    (enabled only when BRAIN_VISION_URL and BRAIN_VISION_MODEL are set)."""
+    url = (os.environ.get("BRAIN_VISION_URL") or "").strip().rstrip("/")
+    model = (os.environ.get("BRAIN_VISION_MODEL") or "").strip()
+    if not url or not model:
+        return None
+    if not url.endswith("/chat/completions"):
+        url = f"{url}/chat/completions"
+    try:
+        raw = path.read_bytes()
+        if len(raw) > 20_000_000:
+            return None
+        b64 = base64.b64encode(raw).decode("ascii")
+        mime = guess_mime(path)
+        payload = json.dumps({
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this image concisely and factually for a personal knowledge base. Include any visible labels, objects, scenes, or diagrams."},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                ],
+            }],
+            "max_tokens": 500,
+        }).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        api_key = (os.environ.get("BRAIN_VISION_API_KEY") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        return content or None
+    except Exception:
+        return None
+
+
+def _transcribe_media(path: Path, timeout: int = 600) -> str | None:
+    """Transcribe audio or video locally using whisper / whisper-cli (with ffmpeg audio extraction
+    for video files). Returns None if no local transcriber is installed."""
+    whisper = shutil.which("whisper") or shutil.which("whisper-cli") or shutil.which("whisper-cpp")
+    if not whisper:
+        return None
+    ext = path.suffix.lower()
+    with tempfile.TemporaryDirectory(prefix="brain-media-") as td:
+        audio_path = path
+        if ext in VIDEO_EXTENSIONS:
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                return None
+            wav = Path(td) / "audio.wav"
+            try:
+                proc = subprocess.run([ffmpeg, "-y", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", str(wav)],
+                                      capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if proc.returncode != 0 or not wav.is_file():
+                return None
+            audio_path = wav
+        base = Path(whisper).name.lower()
+        model = (os.environ.get("BRAIN_WHISPER_MODEL") or "base").strip()
+        if "whisper-cli" in base or "whisper-cpp" in base:
+            out_prefix = Path(td) / "out"
+            cmd = [whisper, "-f", str(audio_path), "-otxt", "-of", str(out_prefix)]
+            if os.environ.get("BRAIN_WHISPER_MODEL"):
+                cmd += ["-m", model]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            txt = out_prefix.with_suffix(".txt")
+            if proc.returncode == 0 and txt.is_file():
+                return txt.read_text(encoding="utf-8", errors="replace").strip() or None
+            return proc.stdout.strip() or None if proc.returncode == 0 else None
+        cmd = [whisper, str(audio_path), "--model", model, "--output_format", "txt", "--output_dir", td]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        txt = Path(td) / f"{audio_path.stem}.txt"
+        if txt.is_file():
+            return txt.read_text(encoding="utf-8", errors="replace").strip() or None
+        return proc.stdout.strip() or None
 
 
 def _ocr_pdf_page(path: Path, page_num: int) -> str | None:
