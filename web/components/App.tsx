@@ -18,6 +18,8 @@ import { applyEvent } from "@/lib/events";
 import { AccountsDialog } from "./Accounts";
 import { ProjectsDialog } from "./Projects";
 import { PaperclipIcon, Pending, PendingFiles } from "./Attachments";
+import { VoiceInput } from "./VoiceInput";
+import { modelSupportsAudio } from "@/lib/audio";
 import { BrainHud } from "./BrainHud";
 import { ChatControls } from "./Controls";
 import { Mark } from "./Mark";
@@ -793,6 +795,13 @@ export default function App() {
                 >
                   <PaperclipIcon />
                 </button>
+                <VoiceInput
+                  nativeAudio={modelSupportsAudio(providers, options)}
+                  disabled={!!runId}
+                  onAudioFile={(file) => attach([file])}
+                  onTranscript={(spoken) => setDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))}
+                  onFail={fail}
+                />
                 <ChatControls
                   providers={providers}
                   options={options}

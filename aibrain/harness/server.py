@@ -129,12 +129,13 @@ class Forget(BaseModel):
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        "img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'self'; form-action 'self'"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
 }
 
 
@@ -614,6 +615,18 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
             raise HTTPException(404, str(e))
         if meta["kind"] != "image":
             raise HTTPException(404, "not an image")
+        return FileResponse(runtime.attachments.path(meta), media_type=meta["mime"],
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/uploads/{aid}/audio", dependencies=api)
+    def upload_audio(aid: str):
+        """An attached audio clip, for inline playback in the chat."""
+        try:
+            meta = runtime.attachments.get(aid)
+        except AttachmentError as e:
+            raise HTTPException(404, str(e))
+        if meta["kind"] != "audio":
+            raise HTTPException(404, "not an audio clip")
         return FileResponse(runtime.attachments.path(meta), media_type=meta["mime"],
                             headers={"Cache-Control": "private, max-age=86400"})
 

@@ -122,8 +122,9 @@ export type ProviderInfo = {
   chat: boolean;
   available: boolean;
   reason: string | null;
-  models: { id: string; label: string; efforts?: string[] }[];
+  models: { id: string; label: string; efforts?: string[]; audio?: boolean }[];
   efforts: string[];
+  audio?: boolean;
 };
 
 export type Thread = {
@@ -135,13 +136,13 @@ export type Thread = {
   saved_to_brain: string | null;
 };
 
-/** A file attached to a message: a document whose text the model reads, an image it sees, or a file it can't read. */
+/** A file attached to a message: a document whose text the model reads, an image it sees, an audio clip, or a file it can't read. */
 export type Attachment = {
   id: string;
   name: string;
   size: number;
   mime: string;
-  kind: "text" | "image" | "file";
+  kind: "text" | "image" | "audio" | "file";
   chars: number;
 };
 
@@ -406,6 +407,13 @@ export const api = {
   /** An attached image's bytes. (An <img> can't fetch it: the token goes in a header.) */
   image: async (id: string): Promise<Blob> => {
     const res = await fetch(`/api/uploads/${id}/image`, { headers: headers() });
+    if (res.status === 401) throw new Unauthorized("unauthorized");
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
+  /** An attached audio clip's bytes for inline <audio> playback. */
+  audio: async (id: string): Promise<Blob> => {
+    const res = await fetch(`/api/uploads/${id}/audio`, { headers: headers() });
     if (res.status === 401) throw new Unauthorized("unauthorized");
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();

@@ -570,7 +570,10 @@ class Runtime:
             blocked = [] if spec.provider.is_local() else local_only
             attached = state.setdefault("attachments", {})  # every file of this conversation, by id
             attached.update({f["id"]: f for f in files})
-            prompt = "\n\n".join(p for p in (self.attachments.prompt(files, can_file=not read_only), text) if p)
+            native_audio = options.supports_audio(spec.provider, spec.model)
+            prompt = "\n\n".join(
+                p for p in (self.attachments.prompt(files, can_file=not read_only, native_audio=native_audio), text) if p
+            )
             if "system" not in state:  # frozen per thread
                 about = self.projects.context(self.projects.get(base.project),
                                               self.accounts.git_identity()) if base.project else ""
@@ -596,7 +599,8 @@ class Runtime:
                        + (f" · {spec.model}" if spec.model else "") + "; earlier messages passed along as context.")
             state["provider"] = spec.provider.name
             texts = {f["name"]: str(self.attachments.folder(f["id"]) / "extracted.md")
-                     for f in attached.values() if f["kind"] == "text"}
+                     for f in attached.values()
+                     if f["kind"] in ("text", "audio") and (self.attachments.folder(f["id"]) / "extracted.md").is_file()}
             toolbox = Toolbox(self.vault, recipe, f"agent:{base.id}", emit, self.broker, run.id, run.cancel,
                               self.searxng_url, read_only=read_only, auto_approve=opts["access"] == "auto",
                               import_roots=[self.attachments.folder(aid) for aid in attached], attachments=texts,
@@ -608,7 +612,8 @@ class Runtime:
                     toolbox.tools.pop(name, None)
             engine = engine_cls(spec, toolbox, emit, run.cancel, self.workdir / "sessions" / thread["id"])
             images = [self.attachments.image(f) for f in files if f["kind"] == "image"]
-            result = engine.turn(state, state["system"], prompt, images)
+            audio = [self.attachments.audio(f) for f in files if f["kind"] == "audio"] if native_audio else []
+            result = engine.turn(state, state["system"], prompt, images, audio)
         except (EngineError, SettingsError) as e:
             emit({"type": "error", "message": str(e)})
         except Exception as e:

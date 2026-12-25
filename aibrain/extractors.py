@@ -170,13 +170,64 @@ def _describe_image(path: Path, timeout: int = 60) -> str | None:
         return None
 
 
-def _transcribe_media(path: Path, timeout: int = 600) -> str | None:
-    """Transcribe audio or video locally using whisper / whisper-cli (with ffmpeg audio extraction
-    for video files). Returns None if no local transcriber is installed."""
-    whisper = shutil.which("whisper") or shutil.which("whisper-cli") or shutil.which("whisper-cpp")
-    if not whisper:
+def _transcribe_faster_whisper(audio_path: Path) -> str | None:
+    """Optional local transcription via the `faster-whisper` Python library if installed."""
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+    except ImportError:
         return None
+    model_name = (os.environ.get("BRAIN_WHISPER_MODEL") or "base").strip()
+    try:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        segments, _ = model.transcribe(str(audio_path))
+        text = " ".join(s.text.strip() for s in segments if s.text and s.text.strip()).strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def _transcribe_api(audio_path: Path, timeout: int = 120) -> str | None:
+    """Optional OpenAI-compatible /audio/transcriptions HTTP endpoint.
+    Enabled when BRAIN_TRANSCRIBE_URL is set, or BRAIN_TRANSCRIBE_API=1 with OPENAI_API_KEY."""
+    url = (os.environ.get("BRAIN_TRANSCRIBE_URL") or "").strip().rstrip("/")
+    api_key = (os.environ.get("BRAIN_TRANSCRIBE_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not url:
+        if os.environ.get("BRAIN_TRANSCRIBE_API", "").lower() not in ("1", "true", "yes") or not api_key:
+            return None
+        url = "https://api.openai.com/v1/audio/transcriptions"
+    elif not url.endswith("/audio/transcriptions"):
+        url = f"{url}/audio/transcriptions"
+    model = (os.environ.get("BRAIN_TRANSCRIBE_MODEL") or "whisper-1").strip()
+    try:
+        raw = audio_path.read_bytes()
+        if not raw or len(raw) > 25_000_000:
+            return None
+        boundary = f"----AiBrainBoundary{os.urandom(8).hex()}"
+        mime = guess_mime(audio_path)
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'
+            f"Content-Type: {mime}\r\n\r\n"
+        ).encode("utf-8") + raw + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = str(data.get("text") or "").strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def _transcribe_media(path: Path, timeout: int = 600) -> str | None:
+    """Transcribe audio or video using local whisper CLI, faster-whisper, or an optional
+    OpenAI-compatible transcription endpoint (with ffmpeg audio extraction for video files)."""
     ext = path.suffix.lower()
+    whisper = shutil.which("whisper") or shutil.which("whisper-cli") or shutil.which("whisper-cpp")
     with tempfile.TemporaryDirectory(prefix="brain-media-") as td:
         audio_path = path
         if ext in VIDEO_EXTENSIONS:
@@ -192,32 +243,44 @@ def _transcribe_media(path: Path, timeout: int = 600) -> str | None:
             if proc.returncode != 0 or not wav.is_file():
                 return None
             audio_path = wav
-        base = Path(whisper).name.lower()
-        model = (os.environ.get("BRAIN_WHISPER_MODEL") or "base").strip()
-        if "whisper-cli" in base or "whisper-cpp" in base:
-            out_prefix = Path(td) / "out"
-            cmd = [whisper, "-f", str(audio_path), "-otxt", "-of", str(out_prefix)]
-            if os.environ.get("BRAIN_WHISPER_MODEL"):
-                cmd += ["-m", model]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            txt = out_prefix.with_suffix(".txt")
-            if proc.returncode == 0 and txt.is_file():
-                return txt.read_text(encoding="utf-8", errors="replace").strip() or None
-            return proc.stdout.strip() or None if proc.returncode == 0 else None
-        cmd = [whisper, str(audio_path), "--model", model, "--output_format", "txt", "--output_dir", td]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if proc.returncode != 0:
-            return None
-        txt = Path(td) / f"{audio_path.stem}.txt"
-        if txt.is_file():
-            return txt.read_text(encoding="utf-8", errors="replace").strip() or None
-        return proc.stdout.strip() or None
+        if whisper:
+            base = Path(whisper).name.lower()
+            model = (os.environ.get("BRAIN_WHISPER_MODEL") or "base").strip()
+            if "whisper-cli" in base or "whisper-cpp" in base:
+                out_prefix = Path(td) / "out"
+                cmd = [whisper, "-f", str(audio_path), "-otxt", "-of", str(out_prefix)]
+                if os.environ.get("BRAIN_WHISPER_MODEL"):
+                    cmd += ["-m", model]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                except (OSError, subprocess.TimeoutExpired):
+                    proc = None
+                if proc and proc.returncode == 0:
+                    txt = out_prefix.with_suffix(".txt")
+                    if txt.is_file():
+                        out = txt.read_text(encoding="utf-8", errors="replace").strip()
+                        if out:
+                            return out
+                    if proc.stdout.strip():
+                        return proc.stdout.strip()
+            else:
+                cmd = [whisper, str(audio_path), "--model", model, "--output_format", "txt", "--output_dir", td]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                except (OSError, subprocess.TimeoutExpired):
+                    proc = None
+                if proc and proc.returncode == 0:
+                    txt = Path(td) / f"{audio_path.stem}.txt"
+                    if txt.is_file():
+                        out = txt.read_text(encoding="utf-8", errors="replace").strip()
+                        if out:
+                            return out
+                    if proc.stdout.strip():
+                        return proc.stdout.strip()
+        fw = _transcribe_faster_whisper(audio_path)
+        if fw:
+            return fw
+        return _transcribe_api(audio_path)
 
 
 def _ocr_pdf_page(path: Path, page_num: int) -> str | None:

@@ -134,15 +134,16 @@ class ChatEngine:
         self.cancel = cancel
         self.workdir = workdir  # per-thread folder for CLI session files
 
-    def turn(self, state: dict, system: str, user_text: str, images: list[dict] = ()) -> TurnResult:
-        """`images`: pictures attached to this message ({name, mime, path, data: base64})."""
+    def turn(self, state: dict, system: str, user_text: str, images: list[dict] = (),
+             audio: list[dict] = ()) -> TurnResult:
+        """`images` / `audio`: media attached to this message ({name, mime, path, data: base64})."""
         raise NotImplementedError
 
 
 # ------------------------------------------------------------------------ Claude API
 
 class AnthropicChat(ChatEngine):
-    def turn(self, state, system, user_text, images=()):
+    def turn(self, state, system, user_text, images=(), audio=()):
         import anthropic
 
         key = self.spec.provider.api_key()
@@ -228,7 +229,7 @@ class AnthropicChat(ChatEngine):
 # ------------------------------------------------------------ OpenAI / open-weight
 
 class OpenAIChat(ChatEngine):
-    def turn(self, state, system, user_text, images=()):
+    def turn(self, state, system, user_text, images=(), audio=()):
         import openai
 
         opts = self.spec.provider.options
@@ -241,9 +242,15 @@ class OpenAIChat(ChatEngine):
         tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                    "parameters": t.schema}} for t in self.toolbox.specs()]
         history = state.setdefault("messages", [])
-        history.append({"role": "user", "content": user_text if not images else [
-            {"type": "text", "text": user_text},
-            *({"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}} for i in images)]})
+        if images or audio:
+            parts: list[dict] = [{"type": "text", "text": user_text}]
+            for i in images:
+                parts.append({"type": "image_url", "image_url": {"url": f"data:{i['mime']};base64,{i['data']}"}})
+            for a in audio:
+                parts.append({"type": "input_audio", "input_audio": {"data": a["data"], "format": a.get("format", "wav")}})
+            history.append({"role": "user", "content": parts})
+        else:
+            history.append({"role": "user", "content": user_text})
         extra = dict(opts.get("extra_body") or {})
         budget = context_budget(self.spec)
         usage: dict = {}
@@ -375,7 +382,7 @@ class ClaudeCodeChat(ChatEngine):
     thread (resumed each turn); its built-in tools are off except web search/fetch, and everything
     else goes through the toolbox over MCP."""
 
-    def turn(self, state, system, user_text, images=()):
+    def turn(self, state, system, user_text, images=(), audio=()):
         cli = self.spec.provider.options.get("command") or shutil.which("claude")
         if not cli:
             raise EngineError("'claude' CLI not found")
@@ -527,7 +534,7 @@ class CodexChat(ChatEngine):
     per thread, resumed each turn. Its built-in shell and code tools are disabled and it runs in a
     read-only sandbox; the toolbox is reached through a stdio bridge to the turn's MCP endpoint."""
 
-    def turn(self, state, system, user_text, images=()):
+    def turn(self, state, system, user_text, images=(), audio=()):
         cli = self.spec.provider.options.get("command") or shutil.which("codex")
         if not cli:
             raise EngineError("'codex' CLI not found")
@@ -646,7 +653,7 @@ class AntigravityChat(ChatEngine):
     each turn. Built-in shell, file-write and URL tools are denied via session settings; all brain,
     file, shell and web tools go through the toolbox over the turn's HTTP MCP endpoint."""
 
-    def turn(self, state, system, user_text, images=()):
+    def turn(self, state, system, user_text, images=(), audio=()):
         cli = self.spec.provider.options.get("command") or shutil.which("agy")
         if not cli:
             raise EngineError("'agy' CLI not found")
@@ -671,10 +678,10 @@ class AntigravityChat(ChatEngine):
                    *agy_model_args(self.spec.model, self.spec.effort, slug_map)]
             if conv_id:
                 cmd += ["--conversation", conv_id]
-            body = self._with_images(user_text, images)
+            body = self._with_media(user_text, images, audio)
             prompt = (body if conv_id else
                       f"{system}\n\nUse only the MCP tools from the 'harness' server (not built-in shell, "
-                      "file-write or browser tools). For attached image files in _attachments/, you may use "
+                      "file-write or browser tools). For attached image or audio files in _attachments/, you may use "
                       f"read_file.\n\n---\n\n{body}")
             proc = subprocess.Popen(cmd, cwd=self.workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -766,22 +773,20 @@ class AntigravityChat(ChatEngine):
         state["agy_usage"] = {k: int(totals.get(k) or 0) for k in keys}
         return {k: v for k, v in delta.items() if v}
 
-    def _with_images(self, user_text: str, images: list[dict]) -> str:
-        """Link attached images into the session folder so Antigravity can inspect them with read_file."""
-        if not images:
+    def _with_media(self, user_text: str, images: list[dict], audio: list[dict] = ()) -> str:
+        """Copy attached images and audio into the session folder so Antigravity can inspect them with read_file."""
+        if not images and not audio:
             return user_text
         folder = self.workdir / "_attachments"
         folder.mkdir(exist_ok=True)
         notes = []
-        for idx, img in enumerate(images, 1):
-            src = Path(img["path"])
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", src.name or f"image-{idx}")
-            dest = folder / f"{uuid.uuid4().hex[:8]}-{safe}"
-            try:
-                dest.symlink_to(src)
-            except OSError:
+        for kind, items in (("image", images), ("audio", audio)):
+            for idx, item in enumerate(items, 1):
+                src = Path(item["path"])
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", src.name or f"{kind}-{idx}")
+                dest = (folder / f"{uuid.uuid4().hex[:8]}-{safe}").resolve()
                 shutil.copy2(src, dest)
-            notes.append(f"[Attached image in workspace: _attachments/{dest.name}]")
+                notes.append(f"[Attached {kind}: call read_file on {dest}]")
         return "\n".join(notes) + "\n\n" + user_text
 
     def _stop_on_cancel(self, proc: subprocess.Popen) -> None:

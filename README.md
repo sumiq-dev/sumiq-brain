@@ -155,11 +155,15 @@ links the answer itself cites.
 beside the conversation. Links inside the note lead on, **Back** returns, and **Show on map** opens the
 same note in the Brain view. The address keeps the open note, so a reload comes back to it.
 
-**Attach files.** The paperclip in the message box, dropping files on it, or pasting attaches up to
+**Attach files & hybrid voice input.** The paperclip in the message box, dropping files on it, or pasting attaches up to
 10 files (25 MB each) to a message. Documents (PDF, Word, PowerPoint, Excel, HTML, text, code) are read
 with the same extractors as the inbox, so every model gets their text; long ones are read in slices.
 Images (PNG, JPEG, GIF, WebP, up to 5 MB) go to the model as images, which needs a model that can see.
-In the conversation an image is shown small; a click opens it whole.
+In the conversation an image is shown small; a click opens it whole. The **microphone button** records
+voice messages as 16 kHz WAV: audio-capable models (**Antigravity Gemini**, **OpenAI / local audio models**
+such as `gpt-audio` or `gemma4`) receive the raw audio natively, while text-only models (**Claude**,
+**Codex**) automatically use live browser dictation or server-side transcription (`whisper`, `faster-whisper`,
+or `BRAIN_TRANSCRIBE_URL`). Audio attachments render with an inline player in the chat.
 
 **Long chats & fast search.** API chat engines (`anthropic` and `openai`/Ollama) keep history
 append-only for prompt caching until the conversation nears the model's context budget (default 160k for

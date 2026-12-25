@@ -692,7 +692,8 @@ def test_codex_in_model_picker(vault, tmp_path, monkeypatch):
     from aibrain.settings import Provider
     info = options.provider_info(Provider("chatgpt", "codex", {"command": "/bin/true"}), account={"signed_in": True})
     assert info["chat"] and info["available"]
-    assert info["models"] == [{"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "efforts": ["low", "medium", "high", "xhigh", "max"]}]
+    assert info["models"] == [{"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol",
+                               "efforts": ["low", "medium", "high", "xhigh", "max"], "audio": False}]
     off = options.provider_info(Provider("chatgpt", "codex", {"command": "/bin/true"}), account={"signed_in": False})
     assert not off["available"] and "not signed in" in off["reason"]
 
@@ -794,10 +795,10 @@ def test_antigravity_in_model_picker(monkeypatch):
                                  account={"signed_in": True})
     assert info["chat"] and info["available"]
     assert info["models"] == [
-        {"id": "gemini-4-neon", "label": "Gemini Neon", "efforts": ["low", "high", "xhigh"]},
-        {"id": "gemini-helium", "label": "Gemini Helium", "efforts": ["high"]},
-        {"id": "gemini-4-hydrogen", "label": "Gemini Hydrogen", "efforts": ["medium"]},
-        {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "efforts": []},
+        {"id": "gemini-4-neon", "label": "Gemini Neon", "efforts": ["low", "high", "xhigh"], "audio": True},
+        {"id": "gemini-helium", "label": "Gemini Helium", "efforts": ["high"], "audio": True},
+        {"id": "gemini-4-hydrogen", "label": "Gemini Hydrogen", "efforts": ["medium"], "audio": True},
+        {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "efforts": [], "audio": True},
     ]
     off = options.provider_info(Provider("antigravity-subscription", "antigravity", {"command": "/bin/true"}),
                                 account={"signed_in": False})

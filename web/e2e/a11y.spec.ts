@@ -78,6 +78,8 @@ test("a chat can be held with the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Attach files" })).toBeFocused();
   await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: /^Record voice message/ })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(modelPicker(page)).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.locator(".access-button")).toBeFocused();

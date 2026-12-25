@@ -79,13 +79,14 @@ def parse_agy_models(output: str) -> tuple[list[dict], dict[tuple[str, str | Non
 
 def agy_settings(cwd: Path, mcp_name: str) -> dict:
     """Session-only settings for `agy --settings`: deny built-in shell, file writes and URL tools,
-    allow only our MCP server plus Antigravity's own MCP schema cache folder."""
+    allow only our MCP server plus Antigravity's own MCP schema cache and attached media folder."""
     mcp_cache = str(Path.home() / ".gemini" / "antigravity-cli" / "mcp")
+    attachments_dir = str(cwd / "_attachments")
     return {
         "trustedWorkspaces": [str(cwd)],
         "permissions": {
             "deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)"],
-            "allow": [f"mcp({mcp_name}/*)", f"read_file({mcp_cache})"],
+            "allow": [f"mcp({mcp_name}/*)", f"read_file({mcp_cache})", f"read_file({attachments_dir})"],
         },
     }
 

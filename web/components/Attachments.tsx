@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Attachment } from "@/lib/api";
+import { audioUrl } from "@/lib/audio";
 import { fileSize } from "@/lib/format";
 import { fullImage, thumbnail } from "@/lib/images";
 
@@ -24,8 +25,32 @@ export const PaperclipIcon = () => (
 /** What the chip says under the name: the size, or why the model can't read the file. */
 export function attachmentNote(file: Attachment): string {
   if (file.kind === "image") return `Image · ${fileSize(file.size)}`;
+  if (file.kind === "audio")
+    return file.chars > 0 ? `Audio · transcribed · ${fileSize(file.size)}` : `Audio · ${fileSize(file.size)}`;
   if (file.kind === "file") return `${fileSize(file.size)} · no readable text`;
   return fileSize(file.size);
+}
+
+/** An authenticated blob URL for an attached audio clip; "failed" when it can't be loaded. */
+function useAudioSrc(id: string | undefined): string | "failed" | null {
+  const [loaded, setLoaded] = useState<{ id: string; src: string } | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    let current = true;
+    audioUrl(id)
+      .then((src) => current && setLoaded({ id, src }))
+      .catch(() => current && setLoaded({ id, src: "failed" }));
+    return () => {
+      current = false;
+    };
+  }, [id]);
+  return loaded && loaded.id === id ? loaded.src : null;
+}
+
+function AudioPlayer({ id, name }: { id: string; name: string }) {
+  const src = useAudioSrc(id);
+  if (!src || src === "failed") return null;
+  return <audio className="attachment-audio" controls preload="metadata" src={src} aria-label={`Play ${name}`} />;
 }
 
 /** The address of an attached image's small version once it is loaded; "failed" when it can't be shown. */
@@ -50,7 +75,10 @@ export function PendingFiles({ files, onRemove }: { files: Pending[]; onRemove: 
   return (
     <ul className="attachments pending" aria-label="Attached files">
       {files.map((f) => (
-        <li key={f.key} className={`attachment${f.error ? " failed" : ""}${!f.file && !f.error ? " uploading" : ""}`}>
+        <li
+          key={f.key}
+          className={`attachment${f.file?.kind === "audio" ? " audio" : ""}${f.error ? " failed" : ""}${!f.file && !f.error ? " uploading" : ""}`}
+        >
           {f.file?.kind === "image" && <PendingImage id={f.file.id} />}
           <span className="attachment-name" title={f.name}>
             {f.name}
@@ -58,6 +86,7 @@ export function PendingFiles({ files, onRemove }: { files: Pending[]; onRemove: 
           <span className="attachment-note" role={f.error ? "alert" : undefined}>
             {f.error || (f.file ? attachmentNote(f.file) : "Uploading…")}
           </span>
+          {f.file?.kind === "audio" && <AudioPlayer id={f.file.id} name={f.name} />}
           <button className="attachment-remove" aria-label={`Remove ${f.name}`} onClick={() => onRemove(f.key)}>
             ×
           </button>
@@ -144,6 +173,14 @@ export function AttachedFiles({ files }: { files: Attachment[] }) {
         {files.map((f) =>
           f.kind === "image" ? (
             <SentImage key={f.id} file={f} onOpen={() => setShown(f)} />
+          ) : f.kind === "audio" ? (
+            <li key={f.id} className="attachment audio">
+              <span className="attachment-name" title={f.name}>
+                {f.name}
+              </span>
+              <span className="attachment-note">{attachmentNote(f)}</span>
+              <AudioPlayer id={f.id} name={f.name} />
+            </li>
           ) : (
             <li key={f.id} className="attachment">
               <span className="attachment-name" title={f.name}>

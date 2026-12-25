@@ -29,6 +29,19 @@ CLAUDE_MODELS = [
 CLAUDE_ALIASES = {"opus": "Opus (latest)", "sonnet": "Sonnet (latest)", "haiku": "Haiku (latest)"}
 KIND_LABELS = {"anthropic": "Claude API", "openai": "OpenAI-compatible", "claude_code": "Claude subscription",
                "codex": "ChatGPT subscription", "antigravity": "Antigravity subscription"}
+AUDIO_MODEL_MARKERS = ("gpt-audio", "audio-preview", "omni", "gemma4", "gemma-4", "voxtral", "ultravox")
+
+
+def supports_audio(provider: Provider, model: str | None = None) -> bool:
+    """Whether (provider, model) accepts raw audio input natively without prior transcription."""
+    if "audio_input" in provider.options:
+        return bool(provider.options["audio_input"])
+    name = (model or "").lower()
+    if provider.kind == "antigravity":
+        return not name.startswith("claude")
+    if provider.kind == "openai":
+        return any(marker in name for marker in AUDIO_MODEL_MARKERS)
+    return False
 
 _model_cache: dict[str, tuple[float, list[str], str | None]] = {}
 _codex_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -152,8 +165,10 @@ def provider_info(p: Provider, configured_model: str | None = None, account: dic
         models = [{"id": i, "label": i} for i in listed]
     if configured_model and configured_model not in {m["id"] for m in models}:
         models.insert(0, {"id": configured_model, "label": configured_model})
+    models = [{**m, "audio": supports_audio(p, m["id"])} for m in models]
     return {"name": p.name, "kind": p.kind, "label": f"{KIND_LABELS.get(p.kind, p.kind)} · {p.name}",
-            "chat": chat, "available": available, "reason": reason, "models": models, "efforts": efforts}
+            "chat": chat, "available": available, "reason": reason, "models": models, "efforts": efforts,
+            "audio": supports_audio(p, configured_model)}
 
 
 def defaults(recipe: Recipe, settings: Settings) -> dict:
