@@ -238,8 +238,8 @@ def test_gardener_api(messy, tmp_path, monkeypatch):
     client = TestClient(create_app(rt, token="t"))
     h = {"Authorization": "Bearer t"}
     assert client.get("/api/gardener").status_code == 401
-    assert client.get("/api/gardener", headers=h).json() == {"running": False, "every_hours": 24.0, "reports": [],
-                                                             "misses": []}
+    assert client.get("/api/gardener", headers=h).json() == {"running": False, "every_hours": 24.0,
+                                                             "allow_merges": False, "reports": [], "misses": []}
     assert client.post("/api/gardener/run", headers=h).json() == {"running": True}
     deadline = time.time() + 10
     while time.time() < deadline and not client.get("/api/gardener", headers=h).json()["reports"]:

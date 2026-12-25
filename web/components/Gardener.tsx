@@ -50,6 +50,7 @@ export function GardenerDialog({
   onFail: (e: unknown) => void;
 }) {
   const [state, setState] = useState<GardenerState | null>(null);
+  const [mergeMode, setMergeMode] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -85,10 +86,12 @@ export function GardenerDialog({
     return () => document.removeEventListener("keydown", key, true);
   }, [onClose]);
 
+  const effectiveMerge = mergeMode ?? Boolean(state?.allow_merges);
+
   const run = async () => {
     setError(null);
     try {
-      await api.runGardener();
+      await api.runGardener(effectiveMerge);
       setState((was) => (was ? { ...was, running: true } : was));
     } catch (e) {
       fail(e);
@@ -152,6 +155,15 @@ export function GardenerDialog({
           <button className="btn primary" onClick={run} disabled={!state || running}>
             {running ? "Working…" : "Run now"}
           </button>
+          <label className="gardener-merge-toggle">
+            <input
+              type="checkbox"
+              checked={effectiveMerge}
+              disabled={!state || running}
+              onChange={(e) => setMergeMode(e.target.checked)}
+            />
+            <span>Include merges &amp; tiny folders</span>
+          </label>
           {last && !running && <span className="muted">Last run {when(last.started)}</span>}
         </div>
         {error && (

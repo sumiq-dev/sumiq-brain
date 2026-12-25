@@ -28,6 +28,7 @@ import { NoteLinks, NotePanel } from "./Notes";
 import { RecipesDialog } from "./Recipes";
 import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
+import { SettingsDialog } from "./SettingsModal";
 
 function Login({ onDone }: { onDone: () => void }) {
   const [value, setValue] = useState("");
@@ -130,6 +131,28 @@ export default function App() {
   const [showAccounts, setShowAccounts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showRecipes, setShowRecipes] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [projectsCollapsed, setProjectsCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("ai-brain-projects-collapsed") === "1") setProjectsCollapsed(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleProjectsCollapsed = () => {
+    setProjectsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("ai-brain-projects-collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [pairPrompt, setPairPrompt] = useState<PairingRequest | null>(null);
   const [view, setView] = useState<"chat" | "brain">("chat");
   const [menu, setMenu] = useState(false); // phones: the list of conversations, opened from the top bar
@@ -428,9 +451,20 @@ export default function App() {
                 <PlusIcon />
                 {scope ? `New chat in ${recipe?.name}` : "New chat"}
               </button>
-              <nav className="scopes" aria-label="Project">
+              <nav className={`scopes${projectsCollapsed ? " collapsed" : ""}`} aria-label="Project">
                 <div className="scopes-head">
-                  <span className="field-label">Project</span>
+                  <button
+                    type="button"
+                    className="scopes-toggle field-label"
+                    aria-expanded={!projectsCollapsed}
+                    aria-label={projectsCollapsed ? "Expand projects list" : "Minimize projects list"}
+                    onClick={toggleProjectsCollapsed}
+                  >
+                    <span className="scopes-chevron" aria-hidden>
+                      {projectsCollapsed ? "▸" : "▾"}
+                    </span>
+                    Projects{projectRecipes.length > 0 ? ` (${projectRecipes.length})` : ""}
+                  </button>
                   <button
                     className="btn-text"
                     onClick={() => {
@@ -441,26 +475,48 @@ export default function App() {
                     Manage projects
                   </button>
                 </div>
-                <button
-                  className={`scope${scope === null ? " active" : ""}`}
-                  aria-current={scope === null ? "true" : undefined}
-                  onClick={() => chooseScope(null)}
-                >
-                  <span className="scope-name">No project</span>
-                  <span className="scope-count">{threads.filter((t) => projectOf(t.recipe) === null).length}</span>
-                </button>
-                {projectRecipes.map((r) => (
-                  <button
-                    key={r.id}
-                    className={`scope${scope === r.project ? " active" : ""}`}
-                    aria-current={scope === r.project ? "true" : undefined}
-                    onClick={() => chooseScope(r.id)}
-                    title={r.workspaces[0]}
-                  >
-                    <span className="scope-name">{r.name}</span>
-                    <span className="scope-count">{threads.filter((t) => t.recipe === r.id).length}</span>
-                  </button>
-                ))}
+                {projectsCollapsed ? (
+                  (() => {
+                    const activeProj = projectRecipes.find((r) => r.project === scope);
+                    const activeCount = activeProj
+                      ? threads.filter((t) => t.recipe === activeProj.id).length
+                      : threads.filter((t) => projectOf(t.recipe) === null).length;
+                    return (
+                      <button
+                        className="scope active"
+                        aria-current="true"
+                        onClick={toggleProjectsCollapsed}
+                        title="Click to expand projects list"
+                      >
+                        <span className="scope-name">{activeProj ? activeProj.name : "No project"}</span>
+                        <span className="scope-count">{activeCount}</span>
+                      </button>
+                    );
+                  })()
+                ) : (
+                  <div className="scopes-list">
+                    <button
+                      className={`scope${scope === null ? " active" : ""}`}
+                      aria-current={scope === null ? "true" : undefined}
+                      onClick={() => chooseScope(null)}
+                    >
+                      <span className="scope-name">No project</span>
+                      <span className="scope-count">{threads.filter((t) => projectOf(t.recipe) === null).length}</span>
+                    </button>
+                    {projectRecipes.map((r) => (
+                      <button
+                        key={r.id}
+                        className={`scope${scope === r.project ? " active" : ""}`}
+                        aria-current={scope === r.project ? "true" : undefined}
+                        onClick={() => chooseScope(r.id)}
+                        title={r.workspaces[0]}
+                      >
+                        <span className="scope-name">{r.name}</span>
+                        <span className="scope-count">{threads.filter((t) => t.recipe === r.id).length}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </nav>
               {scope === null && plainRecipes.length > 1 && (
                 <div className="field">
@@ -546,6 +602,15 @@ export default function App() {
               >
                 Agents &amp; MCP
               </button>
+              <button
+                className="btn-text"
+                onClick={() => {
+                  setShowSettings(true);
+                  setMenu(false);
+                }}
+              >
+                Settings
+              </button>
             </div>
           </div>
         </aside>
@@ -591,6 +656,7 @@ export default function App() {
             onFail={fail}
           />
         )}
+        {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} onFail={fail} />}
 
         <main className="main">
           <header className="topbar">

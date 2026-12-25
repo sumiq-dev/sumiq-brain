@@ -202,7 +202,55 @@ export type Miss = {
   last: string;
 };
 
-export type GardenerState = { running: boolean; every_hours: number; reports: GardenerReport[]; misses: Miss[] };
+export type GardenerState = {
+  running: boolean;
+  every_hours: number;
+  allow_merges?: boolean;
+  reports: GardenerReport[];
+  misses: Miss[];
+};
+
+export type PlatformSettings = {
+  conversations: {
+    save: "always" | "ask" | "never";
+    min_turns: number;
+    idle_minutes: number;
+    keep_transcript: boolean;
+  };
+  gardener: { every_hours: number; allow_merges: boolean };
+  projects: { auto_refresh_commits: number };
+  privacy: { local_only_paths: string[] };
+};
+
+export type BulkBatch = {
+  id: string;
+  source_dir: string;
+  created: string;
+  total: number;
+  counts: Record<string, number>;
+  spent_usd: number;
+};
+
+export type BulkBatchesState = {
+  running: string | null;
+  error: string | null;
+  roots: string[];
+  batches: BulkBatch[];
+};
+
+export type BulkPlanResult = {
+  id: string;
+  source_dir: string;
+  model: string;
+  estimate: {
+    total_files: number;
+    to_import: number;
+    duplicates: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  };
+};
 
 export type Undone = { restored: string[]; skipped: string[]; saved: Saved };
 
@@ -331,7 +379,19 @@ export const api = {
       body: JSON.stringify({ path: path ?? null }),
     }),
   gardener: () => request<GardenerState>("/api/gardener"),
-  runGardener: () => request<{ running: boolean }>("/api/gardener/run", { method: "POST" }),
+  runGardener: (merge?: boolean) =>
+    request<{ running: boolean }>("/api/gardener/run", {
+      method: "POST",
+      body: JSON.stringify({ merge: merge ?? null }),
+    }),
+  settings: () => request<PlatformSettings>("/api/settings"),
+  updateSettings: (patch: Partial<PlatformSettings>) =>
+    request<PlatformSettings>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+  bulkBatches: () => request<BulkBatchesState>("/api/import/batches"),
+  bulkPlan: (source: string) =>
+    request<BulkPlanResult>("/api/import/plan", { method: "POST", body: JSON.stringify({ source }) }),
+  bulkRun: (body: { batch_id: string; extract_only?: boolean; limit?: number | null; max_cost_usd?: number | null }) =>
+    request<{ id: string; running: boolean }>("/api/import/run", { method: "POST", body: JSON.stringify(body) }),
   gardenerDiff: (run: string, path: string) =>
     request<{ diff: string }>(`/api/gardener/${run}/diff?path=${encodeURIComponent(path)}`),
   undoGardener: (run: string) =>

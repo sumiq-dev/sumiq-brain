@@ -16,6 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .. import graph, misses
+from ..gardener import allow_merges
+from ..settings import SettingsError
 from ..vault import VaultError
 from . import options
 from .accounts import AccountError
@@ -124,6 +126,21 @@ class SaveRecipe(BaseModel):
 
 class Forget(BaseModel):
     note: str | None = None  # None: all of them
+
+
+class GardenerRun(BaseModel):
+    merge: bool | None = None
+
+
+class BulkPlan(BaseModel):
+    source: str
+
+
+class BulkRun(BaseModel):
+    batch_id: str
+    extract_only: bool = False
+    limit: int | None = None
+    max_cost_usd: float | None = None
 
 
 SECURITY_HEADERS = {
@@ -544,7 +561,8 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         reports = runtime.gardener.reports()
         for report in reports[:5]:  # the list of changes is read from the vault's history: recent runs only
             report["changes"] = runtime.gardener.changes(report["run"]) if report["changed"] else []
-        return {"running": runtime.gardener.running, "every_hours": runtime.gardener_hours, "reports": reports,
+        return {"running": runtime.gardener.running, "every_hours": runtime.gardener_hours,
+                "allow_merges": allow_merges(runtime.settings), "reports": reports,
                 "misses": misses.summary(runtime.vault)}
 
     # The miss log: notes agents reached only through search (see misses.py). Forgetting one is the
@@ -554,18 +572,53 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
         return {"forgotten": misses.dismiss(runtime.vault, body.note)}
 
     @app.post("/api/gardener/run", dependencies=api)
-    def gardener_run():
+    def gardener_run(body: GardenerRun | None = None):
         if runtime.gardener.running:
             raise HTTPException(409, "the gardener is already running")
+        merge_mode = body.merge if body is not None else None
 
         def run():
             try:
-                runtime.gardener.run_once()
+                runtime.gardener.run_once(merge_mode=merge_mode)
             except RuntimeError:
                 pass  # another run got there first
 
         threading.Thread(target=run, daemon=True, name="gardener-run").start()
         return {"running": True}
+
+    # Platform settings (non-secret preferences persisted in config.yaml) & bulk import.
+    @app.get("/api/settings", dependencies=api)
+    def get_settings():
+        return runtime.get_settings()
+
+    @app.patch("/api/settings", dependencies=api)
+    def patch_settings(body: dict):
+        try:
+            return runtime.update_settings(body)
+        except (SettingsError, ValueError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/import/batches", dependencies=api)
+    def import_batches():
+        return runtime.bulk_batches()
+
+    @app.post("/api/import/plan", dependencies=api)
+    def import_plan(body: BulkPlan):
+        try:
+            return runtime.bulk_plan(body.source)
+        except (ValueError, FileNotFoundError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/import/run", dependencies=api)
+    def import_run(body: BulkRun):
+        try:
+            return runtime.bulk_run(body.batch_id, body.extract_only, body.limit, body.max_cost_usd)
+        except FileNotFoundError as e:
+            raise HTTPException(404, str(e))
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/gardener/{run}/diff", dependencies=api)
     def gardener_diff(run: str, path: str):

@@ -11,12 +11,16 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
+from .. import review
+from ..bulk import BulkImporter, list_batches
 from ..engines import EngineError
-from ..gardener import Gardener, schedule_hours
+from ..gardener import Gardener, allow_merges, schedule_hours
 from ..librarian import Librarian, _claim_active
+from ..privacy import normalize_pattern
 from ..settings import Settings, SettingsError
 from ..vault import Vault, VaultError
-from .. import review
 from . import options, saving
 from .accounts import Accounts
 from .attachments import MAX_PER_MESSAGE, AttachmentError, Attachments, public
@@ -35,6 +39,7 @@ Using the brain:
 - When a question may depend on the user's projects, past decisions, people or documents, look it
   up before answering: pick the 1–3 most likely folders from the map below, call read_index on them
   (in parallel when several fit), read their child summaries, then read_note for what you need.
+  For broad cross-project questions, use fanout_search to probe multiple branches in parallel.
   Only use search after checking the plausible folder index(es) and hitting a dead end.
 - When the user asks you to remember or record something, write it into the brain. Call the
   `conventions` tool once before your first write and follow it.
@@ -172,6 +177,9 @@ class Runtime:
         saving.policy(settings)  # a mistake in the settings shows at start, not at the first save
         self.gardener = Gardener(vault, settings)
         self.gardener_hours = schedule_hours(settings)
+        self._bulk_lock = threading.Lock()
+        self._bulk_running: str | None = None
+        self._bulk_error: str | None = None
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ projects
@@ -282,6 +290,158 @@ class Runtime:
 
     def push_project(self, pid: str, remote: str = "origin", branch: str | None = None) -> dict:
         return self.projects.push(pid, remote, branch)
+
+    # ------------------------------------------------------------ platform settings
+
+    def get_settings(self) -> dict:
+        """Non-secret platform settings exposed to the Settings UI."""
+        pol = saving.policy(self.settings)
+        return {
+            "conversations": {
+                "save": pol.mode,
+                "min_turns": pol.min_turns,
+                "idle_minutes": pol.idle_minutes,
+                "keep_transcript": pol.keep_transcript,
+            },
+            "gardener": {
+                "every_hours": schedule_hours(self.settings),
+                "allow_merges": allow_merges(self.settings),
+            },
+            "projects": {
+                "auto_refresh_commits": self.auto_refresh_commits(),
+            },
+            "privacy": {
+                "local_only_paths": list(self.settings.local_only_paths),
+            },
+        }
+
+    def update_settings(self, patch: dict) -> dict:
+        """Validate, apply live, and persist non-secret platform settings to config.yaml."""
+        if not isinstance(patch, dict):
+            raise SettingsError("settings update must be a JSON object")
+        extras = dict(self.settings.extras)
+
+        if "conversations" in patch:
+            c = patch["conversations"]
+            if not isinstance(c, dict):
+                raise SettingsError("conversations must be an object")
+            cur = dict(extras.get("conversations") or {})
+            for key in ("save", "min_turns", "idle_minutes", "keep_transcript"):
+                if key in c:
+                    cur[key] = c[key]
+            extras["conversations"] = cur
+
+        if "gardener" in patch:
+            g = patch["gardener"]
+            if not isinstance(g, dict):
+                raise SettingsError("gardener must be an object")
+            cur = dict(extras.get("gardener") or {})
+            if "every_hours" in g:
+                cur["every_hours"] = max(0.0, float(g["every_hours"]))
+            if "allow_merges" in g:
+                cur["allow_merges"] = bool(g["allow_merges"])
+            extras["gardener"] = cur
+
+        if "projects" in patch:
+            p = patch["projects"]
+            if not isinstance(p, dict):
+                raise SettingsError("projects must be an object")
+            cur = dict(extras.get("projects") or {})
+            if "auto_refresh_commits" in p:
+                try:
+                    cur["auto_refresh_commits"] = max(0, int(p["auto_refresh_commits"]))
+                except (TypeError, ValueError):
+                    raise SettingsError("projects.auto_refresh_commits must be an integer")
+            extras["projects"] = cur
+
+        if "privacy" in patch:
+            pr = patch["privacy"]
+            if not isinstance(pr, dict):
+                raise SettingsError("privacy must be an object")
+            raw_paths = pr.get("local_only_paths")
+            if raw_paths is not None:
+                if not isinstance(raw_paths, list):
+                    raise SettingsError("privacy.local_only_paths must be a list of patterns")
+                cleaned = [pat for item in raw_paths if (pat := normalize_pattern(str(item)))]
+                cur = dict(extras.get("privacy") or {})
+                cur["local_only_paths"] = cleaned
+                extras["privacy"] = cur
+
+        # Validate against parsers before mutating live state.
+        candidate = Settings(self.settings.providers, self.settings.agents, self.settings.path, extras)
+        saving.policy(candidate)
+        hours = schedule_hours(candidate)
+        _ = candidate.local_only_paths
+
+        self.settings.extras = extras
+        self.gardener_hours = hours
+        if self.settings.path and self.settings.path.is_file():
+            raw = yaml.safe_load(self.settings.path.read_text(encoding="utf-8")) or {}
+            if isinstance(raw, dict):
+                for section in ("conversations", "gardener", "projects", "privacy"):
+                    if section in extras:
+                        raw[section] = extras[section]
+                tmp = self.settings.path.with_name(self.settings.path.name + ".tmp")
+                tmp.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
+                tmp.replace(self.settings.path)
+        return self.get_settings()
+
+    # ---------------------------------------------------------------- bulk import
+
+    def _allowed_import_roots(self) -> list[Path]:
+        roots = [*self.projects.roots, self.vault.root / "inbox"]
+        out: list[Path] = []
+        for r in roots:
+            rr = r.expanduser().resolve()
+            if rr not in out:
+                out.append(rr)
+        return out
+
+    def bulk_batches(self) -> dict:
+        return {
+            "running": self._bulk_running,
+            "error": self._bulk_error,
+            "roots": [str(r) for r in self._allowed_import_roots()],
+            "batches": list_batches(self.vault),
+        }
+
+    def bulk_plan(self, source: str) -> dict:
+        p = Path(source).expanduser()
+        if not p.is_absolute():
+            p = self.projects.root / p
+        p = p.resolve()
+        allowed = self._allowed_import_roots()
+        if not any(p == r or p.is_relative_to(r) for r in allowed):
+            raise ValueError("bulk import folder must lie inside the workspaces or inbox folders: "
+                             + ", ".join(str(r) for r in allowed))
+        if not p.is_dir():
+            raise ValueError(f"'{source}' is not a folder")
+        state = BulkImporter(self.vault, self.settings).plan(p, save=True)
+        return {"id": state["id"], "source_dir": state["source_dir"], "model": state["model"],
+                "estimate": state["estimate"]}
+
+    def bulk_run(self, batch_id: str, extract_only: bool = False, limit: int | None = None,
+                 max_cost_usd: float | None = None) -> dict:
+        importer = BulkImporter(self.vault, self.settings)
+        importer.load(batch_id)  # raises FileNotFoundError for unknown batch
+        with self._bulk_lock:
+            if self._bulk_running is not None:
+                raise RuntimeError(f"bulk import batch '{self._bulk_running}' is already running")
+            self._bulk_running = batch_id
+            self._bulk_error = None
+
+        def worker() -> None:
+            try:
+                importer.run(batch_id, extract_only=extract_only, limit=limit, max_cost_usd=max_cost_usd)
+            except Exception as e:
+                traceback.print_exc()
+                self._bulk_error = f"{type(e).__name__}: {e}"
+            finally:
+                with self._bulk_lock:
+                    self._bulk_running = None
+
+        threading.Thread(target=worker, daemon=True, name=f"bulk-{batch_id}").start()
+        return {"id": batch_id, "running": True}
 
     # ------------------------------------------------------------------- threads
 
@@ -606,7 +766,7 @@ class Runtime:
                               import_roots=[self.attachments.folder(aid) for aid in attached], attachments=texts,
                               save_conversation=save_asked.set, files=self.projects.files(base.machine),
                               blocked_paths=blocked, local_only_paths=local_only,
-                              thread_approvals=state.setdefault("approvals", {}))
+                              thread_approvals=state.setdefault("approvals", {}), settings=self.settings)
             if state.get("maps"):  # mapping reads the project and writes the brain: the code stays as it is
                 for name in ("fs_write", "fs_edit", "run_command", "save_conversation"):
                     toolbox.tools.pop(name, None)

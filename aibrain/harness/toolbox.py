@@ -3,6 +3,7 @@ its recipe allows. Risky calls wait for the user's approval. Every call is repor
 
 from __future__ import annotations
 
+import base64
 import html
 import ipaddress
 import json
@@ -162,10 +163,11 @@ class Toolbox:
                  import_roots: list[Path] | None = None, read_only: bool = False, auto_approve: bool = False,
                  attachments: dict[str, str] | None = None, save_conversation: Callable[[], None] | None = None,
                  files=None, blocked_paths: list[str] | None = None, local_only_paths: list[str] | None = None,
-                 thread_approvals: dict | None = None):
+                 thread_approvals: dict | None = None, settings=None):
         self.vault = vault
         self.files = files or LocalFiles()  # where the recipe's folders are: here, or on a connected machine
         self.recipe = recipe
+        self.settings = settings
         self.emit = emit
         self.broker = broker
         self.run_id = run_id
@@ -186,6 +188,8 @@ class Toolbox:
         for t in brain_tools.TOOLS.values():
             if not (read_only and t.writes):
                 self.tools[t.name] = Tool(t.name, t.description, t.schema, self._brain_handler(t.name))
+        if settings is not None:
+            self._add_fanout_tool()
         if recipe.files:
             self._add_file_tools()
             if read_only:
@@ -274,7 +278,67 @@ class Toolbox:
     # ------------------------------------------------------------------- brain
 
     def _brain_handler(self, name: str) -> Callable[[dict], str]:
-        return lambda args: brain_tools.call(self.vault, name, args, self.ctx)
+        if name != "add_source":
+            return lambda args: brain_tools.call(self.vault, name, args, self.ctx)
+
+        def add_source_handler(args: dict) -> str:
+            file_arg = str(args.get("file") or "")
+            if self.recipe.machine and self.recipe.workspaces and file_arg:
+                # Check if the file is already local (inbox or an uploaded attachment); if not, pull from connector.
+                candidate = Path(file_arg).expanduser()
+                if not candidate.is_absolute():
+                    candidate = self.vault.root / candidate
+                local_allowed = [self.vault.root / "inbox", *self.ctx.import_roots]
+                is_local = any(candidate.resolve().is_relative_to(r.expanduser().resolve()) for r in local_allowed) and candidate.is_file()
+                if not is_local:
+                    fetched = self._files("read_bytes", path=file_arg)
+                    raw = base64.b64decode(fetched["data"])
+                    fname = Path(fetched["name"]).name or "source"
+                    with tempfile.TemporaryDirectory(prefix="brain-remote-src-") as td:
+                        tmp_path = Path(td) / fname
+                        tmp_path.write_bytes(raw)
+                        old_roots = list(self.ctx.import_roots)
+                        self.ctx.import_roots = [*old_roots, Path(td)]
+                        try:
+                            return brain_tools.call(self.vault, "add_source", {**args, "file": str(tmp_path)}, self.ctx)
+                        finally:
+                            self.ctx.import_roots = old_roots
+            return brain_tools.call(self.vault, name, args, self.ctx)
+
+        return add_source_handler
+
+    def _add_fanout_tool(self) -> None:
+        from ..agents import fanout_ask
+
+        def fanout(args: dict) -> str:
+            branches = args.get("branches")
+            if branches is not None and not isinstance(branches, list):
+                raise ToolError("branches must be a list of folder paths")
+            res = fanout_ask(
+                str(args["question"]),
+                self.vault,
+                self.settings,
+                branches=[str(b) for b in branches] if branches else None,
+            )
+            return res.text or "(no findings)"
+
+        self.tools["fanout_search"] = Tool(
+            "fanout_search",
+            "Run parallel branch-scoped sub-navigators across multiple brain folders and merge their cited findings. "
+            "Use for broad cross-project or cross-vault questions (e.g. 'how do all my projects handle auth?').",
+            _schema(
+                {
+                    "question": {"type": "string", "description": "Broad question to investigate across branches"},
+                    "branches": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional vault folders to probe (default: auto-select non-empty branches)",
+                    },
+                },
+                ["question"],
+            ),
+            fanout,
+        )
 
     # ------------------------------------------------------------------- files
 

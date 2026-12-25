@@ -10,6 +10,7 @@ Only the standard library is used here, so the connector stays small.
 
 from __future__ import annotations
 
+import base64
 import difflib
 import os
 import platform
@@ -203,6 +204,16 @@ class LocalFiles:
                     walk(child, level + 1)
         walk(base, 1)
         return f"[{base}]\n" + ("\n".join(out) or "(empty)") + ("\n… (truncated)" if len(out) >= 400 else "")
+
+    def op_read_bytes(self, roots: list[str], path: str, max_bytes: int = 25_000_000) -> dict:
+        """Read raw bytes of a file inside `roots` (base64-encoded), for filing remote files with add_source."""
+        p = self._path(roots, path)
+        if not p.is_file():
+            raise FilesError(f"{p} is not a file")
+        size = p.stat().st_size
+        if size > max_bytes:
+            raise FilesError(f"{p} is larger than {max_bytes // 1_000_000} MB")
+        return {"name": p.name, "size": size, "data": base64.b64encode(p.read_bytes()).decode("ascii")}
 
     def op_read(self, roots: list[str], path: str, start_line: int = 1, max_lines: int = 500) -> str:
         p = self._path(roots, path)
