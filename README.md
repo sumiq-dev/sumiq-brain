@@ -1,15 +1,20 @@
-# AI Brain
+# sumiq-brain
 
-A portable second brain that AI agents build and maintain themselves. Agents file documents into an
-Obsidian-compatible vault of markdown notes and folder indexes, then find things by navigating those
-indexes. No vector search needed, and context stays small no matter how big the brain gets.
+A portable second brain and MCP hub that AI agents build and maintain themselves. Agents file
+documents and conversations into an Obsidian-compatible folder of plain markdown notes and folder
+indexes, then find things by navigating those indexes — no vector DB needed, and context stays small
+no matter how big the brain gets.
 
-Design: [docs/DESIGN.md](docs/DESIGN.md)
+Plug it directly into **Claude Code**, **Codex**, and **Antigravity** over MCP, or use its built-in
+web UI (Chat, color-coded 3D Brain map, 3-pane Folders browser, Light/Dark theme, and an 11-step
+interactive guided tour).
 
-## Run it with Docker (anywhere)
+Project record: [sumiq.dev/output/sq-002](https://sumiq.dev/output/sq-002) · Design: [docs/DESIGN.md](docs/DESIGN.md) · License: GPL-3.0
+
+## Run it with Docker (5-minute quickstart)
 
 ```bash
-git clone git@github.com:sumiq-dev/sumiq-brain.git && cd sumiq-brain
+git clone https://github.com/sumiq-dev/sumiq-brain.git && cd sumiq-brain
 cp .env.example .env                 # set BRAIN_TOKEN (openssl rand -hex 32), PUID/PGID (id -u / id -g)
 mkdir -p data                        # create it yourself so it's owned by you, not root
 docker compose up -d
@@ -19,7 +24,7 @@ This starts one container that:
 - creates the brain in `./data/vault` on first start (plain files: open it in Obsidian, back it up, move it),
 - writes default settings to `./data/config/config.yaml`,
 - serves the brain over MCP at `http://<host>:8765/mcp` (bearer token required),
-- serves the **web UI** at `http://localhost:3000`. It's only reachable from the machine itself, and you log in with `BRAIN_TOKEN`.
+- serves the **web UI** at `http://localhost:3000` (reachable only from the host; sign in with `BRAIN_TOKEN`, then click **New here? Take a 1-minute guided tour →** or open `http://localhost:3000/?tour=1`).
 
 Moving the brain to another machine means copying the repo's `data/` folder (or just `data/vault`).
 
@@ -37,10 +42,17 @@ script that reads it from there. The token never touches the disk.
 Other compose commands (`logs`, `exec`, `ps`, `down`) work as usual. After a reboot, the container
 restarts with the token it was started with.
 
-### Connect Claude Code (or any MCP client)
+### Connect Claude Code, Antigravity, Codex (or any MCP client)
+
+In the web UI, open **Agents & MCP → MCP Servers** for one-click copyable setup snippets (**Connect
+your apps to sumiq-brain**), or run directly:
 
 ```bash
-claude mcp add --transport http brain http://<host>:8765/mcp --header "Authorization: Bearer <BRAIN_TOKEN>"
+# Claude Code (Streamable HTTP)
+claude mcp add --transport http sumiq-brain http://<host>:8765/mcp --header "Authorization: Bearer <BRAIN_TOKEN>"
+
+# Local stdio (Codex CLI or any stdio MCP client)
+brain serve /path/to/data/vault
 ```
 
 Put the brain behind HTTPS (e.g. a reverse proxy) before exposing it to the internet.
@@ -119,7 +131,7 @@ override the settings for one call.
   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image --severity HIGH,CRITICAL ai-brain
   ```
 
-## Harness: chat with agents (work in progress, local)
+## Web UI & agent harness
 
 Agents that use the brain as memory and, if their recipe allows, work on files, run commands and
 use the web. Every agent has full access to the brain.
@@ -137,7 +149,7 @@ In the web UI, the controls under the message box change the current conversatio
 - **Thinking:** the model's effort level.
 - **Access:** *Read only*, *Ask before changes* or *Full auto*, plus a Web toggle, and Files and Shell toggles for agents that have project folders. Under *Ask before changes*, approval prompts also offer per-conversation shortcuts (allow file edits or a specific command prefix for that chat) without switching to full auto.
 - **Live terminal & repository changes:** `run_command` streams output live while running and stops immediately on **Stop** (both locally and on connected machines). Project chats show a **Changes** popover in the top bar with per-file git diffs and one-click per-file or full revert.
-- **Agents, external MCP & bookkeeping:** open **Agents & MCP** in the sidebar to create or edit agent recipes (including one-click **Bookkeeper** and **Researcher** templates) without writing YAML. Any recipe can attach external stdio or Streamable HTTP MCP servers (`mcp_servers`, supporting `${ENV_VAR}` expansion and per-chat approval rules) and enable deterministic **Bookkeeping ledger** tools (`ledger_record`, `ledger_query`, `ledger_delete`) backed by a git-versioned CSV (`areas/bookkeeping/ledger.csv`) with exact `Decimal` VAT/net/gross math.
+- **Agents, two-way MCP & bookkeeping:** open **Agents & MCP** in the sidebar. The **MCP Servers** tab separates **Connect your apps to sumiq-brain** (copyable inbound setup for Claude Code, Antigravity, Codex, and HTTP clients) from **External tool servers** (outbound stdio or Streamable HTTP MCP servers with `${ENV_VAR}` expansion, live **Test connection** tool discovery, and an **Everywhere** toggle). The **Agents** tab creates or edits custom agent setups (including one-click **Bookkeeper** and **Researcher** templates) without writing YAML, with optional deterministic **Bookkeeping ledger** tools (`ledger_record`, `ledger_query`, `ledger_delete`) backed by a git-versioned CSV (`areas/bookkeeping/ledger.csv`) using exact `Decimal` VAT/net/gross math.
 
 **Web search works with every model.** Claude and ChatGPT models use their provider's own search. All
 other models (Antigravity, local ones through Ollama, any OpenAI-compatible server) search through a private
@@ -241,16 +253,13 @@ how many reads (six or fewer passes, `--max-reads` changes that), or only throug
 all. Every question is one agent run, so it costs model usage. It prints the last run's score next to
 the new one, exits with 1 unless every question passed, and stays out of the miss log.
 
-**Brain** (under **Chat**, top left) fills the screen with the brain as a slowly turning constellation
-in 3D: the folders around the root, every note near its folder, and the links between notes. Click a
-point to name it and light up its links, **→ Open note** to read it and follow its links, and search to
-find notes. Drag to turn it, scroll or pinch to zoom. The index, the search results and a folder's notes
-also work from the keyboard. The first visit in a browser session opens with a short loading screen;
-with "reduce motion" set in the system, there is no loading screen and the brain stands still.
+**Brain** (next to **Chat**, top left) gives you two ways to explore the vault:
+- **3D Map:** a slowly turning constellation color-coded by top-level area, with a collapsible `Index ▾`, a **Links / Tree** toggle to switch ambient cross-links on or off, keyboard search, and **Gardener**. Click any point to inspect its links and **→ Open note** (or **Browse folder →**). With "reduce motion" set, there is no loading screen and the constellation stands still.
+- **Folders:** a structured 3-pane workspace with a collapsible folder tree on the left, searchable and sortable note cards (with summaries, dates, and link counts) in the middle, and a live side-by-side reader with clickable backlinks and **Show on 3D map →** on the right.
 
 On a phone the conversations open from **Threads** in the top bar.
 
-The interface follows the system's light or dark setting.
+Switch between **Light** and **Dark** themes anytime from the sidebar or Brain top bar (defaults to your system preference), and run or replay the 11-step **Guided Tour** from the **`?`** button, Settings, or `/?tour=1`.
 
 Switching models within a provider keeps the conversation. Switching providers passes the earlier
 messages to the new model as context.
