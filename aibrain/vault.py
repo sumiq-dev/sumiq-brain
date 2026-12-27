@@ -1128,8 +1128,10 @@ class Vault:
                       and any(self.resolve_link(lk.target) == rel for lk in e.links))
 
     def recent(self, n: int = 20) -> list[dict]:
+        if n <= 0:
+            return []
         out = []
-        for log in sorted((self.root / ".brain" / "log").glob("*.jsonl"), reverse=True):
+        for log in sorted((self.root / ".brain" / "log").glob("[0-9][0-9][0-9][0-9]-[0-9][0-9].jsonl"), reverse=True):
             for line in reversed(log.read_text(encoding="utf-8").splitlines()):
                 if line.strip():
                     out.append(json.loads(line))

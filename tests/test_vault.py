@@ -105,6 +105,20 @@ def test_changes_are_committed_and_logged(vault, run, project):
     assert GDD in vault.recent(1)[0]["paths"]
 
 
+def test_recent_ignores_auxiliary_logs(vault, run, project):
+    run("write_note", path=GDD, title="GDD", summary="Design doc.", body="x")
+    # Named logs like usage-YYYY-MM.jsonl and gardener-YYYY-MM.jsonl sort ahead of YYYY-MM.jsonl
+    # in reverse order and don't carry an 'actor' field; recent() must ignore them.
+    vault.append_log("usage", {"role": "gardener", "status": "done", "cost_usd": 0.01})
+    vault.append_log("gardener", {"run": "2026-12-27-000000", "found": 0})
+    items = vault.recent(5)
+    assert items and all("actor" in item for item in items)
+    assert items[0]["message"] == f"write {GDD}"
+    out = run("recent", n=5)
+    assert f"agent:test: write {GDD}" in out
+    assert vault.recent(0) == []
+
+
 def test_edit_note(vault, run, project):
     run("write_note", path=GDD, title="GDD", summary="Design doc.", body="Pity at 80.\n\nMore.")
     run("edit_note", name="gdd", find="Pity at 80.", replace="Pity at 90.", summary="Design doc, pity 90.")

@@ -436,9 +436,9 @@ The harness is where you chat with agents. It's a FastAPI backend (`brain harnes
 | 1 | Vault store + tools + MCP server, no agents | Claude Code can navigate and write a hand-made vault through the tools |
 | 2 | Librarian + extractors + inbox watcher | Dropping 50 mixed documents yields a sensible, linked, indexed vault |
 | 3 | Navigator with fan-out + miss log + conversation saving (§8.4) | Answers to a test set of questions land on the right notes in ≤ 6 reads |
-| 4 | Gardener (the small one is built: indexes, oversized indexes of notes, broken links, proposals for duplicates; see §8.3) | A messy vault converges: no oversized indexes, orphans or broken links |
-| 5 | Bulk import with cost estimates and resume | 10k+ file import runs unattended and survives restarts |
-| 6 | Harness: backend + terminal chat, web UI, Codex chat, web search for every model, attachments, saving conversations to the brain (all done) | Chat agents use the brain as their memory |
+| 4 | Full Gardener (indexes, folder & note moves, tiny folders, miss-log remediation, duplicate merges, contradiction/outdated checks; see §8.3 — done) | A messy vault converges: no oversized indexes, orphans or broken links |
+| 5 | Bulk import with cost estimates and resume (done) | 10k+ file import runs unattended and survives restarts |
+| 6 | Harness: backend + terminal chat, web UI, Claude/Codex/Antigravity/API/local chat, web search for every model, attachments & voice, saving conversations, projects & connector, Agents & MCP registry, bookkeeping ledger (done) | Chat agents use the brain as their memory |
 
 ## 14. Decisions
 

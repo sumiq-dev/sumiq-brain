@@ -227,7 +227,7 @@ def _recent(vault, args, ctx):
     items = vault.recent(int(args.get("n") or 20))
     if ctx.blocked_paths:
         items = [r for r in items if not any(ctx.is_blocked(p) for p in r.get("paths") or [])]
-    return "\n".join(f"- {r['ts']} {r['actor']}: {r['message']}" for r in items) or "(no changes yet)"
+    return "\n".join(f"- {r.get('ts', '')} {r.get('actor', '?')}: {r.get('message', '')}" for r in items) or "(no changes yet)"
 
 
 @tool("list_inbox", "List files waiting in the inbox to be ingested with add_source.", {})

@@ -88,9 +88,9 @@ Drop files into `data/vault/inbox/`. The librarian picks them up within seconds.
 original, extracts the text, reads it, and files what matters into the right notes. It updates
 existing notes rather than duplicating them, links people and projects, and keeps the indexes current.
 
-| Supported now | Coming later |
+| Supported now | Optional / external |
 | --- | --- |
-| PDF (with text, plus local OCR fallback for scanned pages), images (PNG, JPEG, WebP, TIFF, BMP, GIF via local Tesseract OCR), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | Audio/video transcripts |
+| PDF (with text, plus local OCR fallback for scanned pages), images (PNG, JPEG, WebP, TIFF, BMP, GIF via local Tesseract OCR), audio/video transcripts (local Whisper + ffmpeg), Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, text, code | Vision image descriptions (`BRAIN_VISION_URL` + `BRAIN_VISION_MODEL`) |
 
 Files without extractable text are stored and listed but not read yet. Files that can't be added at
 all move to `inbox/failed/` with an `.error.txt` explaining why. If the model provider is unavailable
