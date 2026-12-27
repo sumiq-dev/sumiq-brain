@@ -20,10 +20,11 @@ test("the guided tour walks through chat, Agents & MCP, Settings, 3D brain map, 
     await expect(page.locator(".tour-spot")).toBeVisible();
   }
 
-  // Step 6: opens Agents & MCP on MCP Servers tab
+  // Step 6: opens Agents & MCP on MCP Servers tab (both inbound connect guide + outbound servers)
   await dialog.getByRole("button", { name: "Next →" }).click();
   await expect(dialog).toContainText("6 / 11");
   await expect(page.getByRole("heading", { name: "Agents & MCP" })).toBeVisible();
+  await expect(page.getByText("Connect your apps to sumiq-brain")).toBeVisible();
   await expect(page.getByRole("button", { name: "+ Add server" })).toBeVisible();
 
   // Step 7: switches Agents & MCP to Agents tab

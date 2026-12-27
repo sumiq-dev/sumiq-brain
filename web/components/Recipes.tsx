@@ -14,6 +14,52 @@ import {
 } from "@/lib/api";
 
 type Tab = "mcp" | "agents";
+type ClientGuide = "claude" | "antigravity" | "codex" | "http";
+
+function brainMcpEndpoint(): string {
+  const host = typeof window !== "undefined" && window.location.hostname ? window.location.hostname : "127.0.0.1";
+  return `http://${host}:8765/mcp`;
+}
+
+function clientSnippet(client: ClientGuide, endpoint: string): { label: string; note: string; code: string } {
+  if (client === "claude") {
+    return {
+      label: "Claude Code",
+      note: "Run once in your terminal (replace <BRAIN_TOKEN> with your token from .env):",
+      code: `claude mcp add --transport http sumiq-brain ${endpoint} --header "Authorization: Bearer <BRAIN_TOKEN>"`,
+    };
+  }
+  if (client === "antigravity") {
+    return {
+      label: "Antigravity",
+      note: "Add to ~/.gemini/antigravity/mcp_config.json:",
+      code: JSON.stringify(
+        {
+          mcpServers: {
+            "sumiq-brain": {
+              serverUrl: endpoint,
+              headers: { Authorization: "Bearer <BRAIN_TOKEN>" },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    };
+  }
+  if (client === "codex") {
+    return {
+      label: "Codex / stdio",
+      note: "For Codex CLI or any local stdio MCP client (point at your vault folder):",
+      code: `brain serve /path/to/data/vault`,
+    };
+  }
+  return {
+    label: "HTTP endpoint",
+    note: "Streamable HTTP MCP endpoint with Bearer token authentication:",
+    code: `URL: ${endpoint}\nHeader: Authorization: Bearer <BRAIN_TOKEN>`,
+  };
+}
 
 type McpFormState = {
   id: string;
@@ -310,6 +356,8 @@ export function RecipesDialog({
 }) {
   const plain = recipes.filter((r) => !r.project);
   const [tab, setTab] = useState<Tab>(forcedTab || "mcp");
+  const [clientGuide, setClientGuide] = useState<ClientGuide>("claude");
+  const [copiedGuide, setCopiedGuide] = useState(false);
   const [servers, setServers] = useState<SavedMcpServer[]>([]);
   const [loadingMcp, setLoadingMcp] = useState(true);
   const [mcpForm, setMcpForm] = useState<McpFormState | null>(null);
@@ -591,8 +639,64 @@ export function RecipesDialog({
 
         {tab === "mcp" && !mcpForm && (
           <>
+            <section className="mcp-connect-box" aria-label="Connect external clients to sumiq-brain">
+              <div className="project-head">
+                <strong>Connect your apps to sumiq-brain</strong>
+                <span className="mcp-pill pill-ok">This brain&apos;s MCP</span>
+              </div>
+              <p className="muted mcp-desc">
+                Let Claude Code, Antigravity, Codex, or any MCP client read and write this brain directly.
+              </p>
+              <div className="mcp-guide-tabs">
+                {(["claude", "antigravity", "codex", "http"] as ClientGuide[]).map((key) => {
+                  const item = clientSnippet(key, brainMcpEndpoint());
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`btn small ${clientGuide === key ? "primary" : ""}`}
+                      onClick={() => {
+                        setClientGuide(key);
+                        setCopiedGuide(false);
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {(() => {
+                const guide = clientSnippet(clientGuide, brainMcpEndpoint());
+                return (
+                  <div className="mcp-guide-body">
+                    <div className="mcp-guide-head">
+                      <span className="muted">{guide.note}</span>
+                      <button
+                        type="button"
+                        className="btn-text"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(guide.code).catch(() => {});
+                          setCopiedGuide(true);
+                          setTimeout(() => setCopiedGuide(false), 1800);
+                        }}
+                      >
+                        {copiedGuide ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <pre className="mcp-guide-code">
+                      <code>{guide.code}</code>
+                    </pre>
+                  </div>
+                );
+              })()}
+            </section>
+
+            <div className="mcp-section-head">
+              <strong>External tool servers (for chat agents)</strong>
+              <span className="mcp-pill pill-soft">Outbound tools</span>
+            </div>
             <p className="muted">
-              Connect external tool servers once (browser, calendar, databases, APIs). Servers set to{" "}
+              Give sumiq-brain&apos;s own chat agents extra tools (browser, calendar, databases, APIs). Servers set to{" "}
               <strong>Everywhere</strong> work automatically in all chats and project chats.
             </p>
 

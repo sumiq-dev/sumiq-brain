@@ -1085,3 +1085,31 @@ p.err::before { background: var(--shu); }
 .tour-dots button.is-active { width: 20px; background: var(--shu); }
 .tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--hairline); }
 .tour-actions { display: flex; align-items: center; gap: 8px; }
+
+/* Inbound MCP connection box inside Agents & MCP */
+.mcp-connect-box {
+  border: 1px solid var(--stroke);
+  background: var(--fill-field);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.mcp-guide-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-guide-body { display: flex; flex-direction: column; gap: 6px; }
+.mcp-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.mcp-guide-code {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--paper-2);
+  border: 1px solid var(--hairline);
+  font: 400 12px/1.5 var(--font-readout);
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mcp-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }

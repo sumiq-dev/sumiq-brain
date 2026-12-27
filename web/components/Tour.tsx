@@ -67,12 +67,12 @@ export const TOUR_STEPS: TourStep[] = [
     view: "modal-mcp",
     selector: ".modal",
     kicker: "Agents & MCP · Tab 1",
-    title: "Global MCP tool servers",
-    body: "Connect external tools once — browsers, GitHub, calendars, databases, or local stdio scripts — and share them across your workspace.",
+    title: "Two-way MCP: connect IN or OUT",
+    body: "Everything MCP lives in one place — clearly separated by direction so you never have to guess.",
     bullets: [
-      "Web URL (Streamable HTTP) or Local command (stdio) with ${ENV_VAR} support",
-      "Starter presets (+ Playwright browser, + Memory) and live Test connection showing discovered tools",
-      "Toggle Use in all chats & projects (Everywhere) or keep a server scoped to specific agents",
+      "Top card (This brain's MCP): copy-paste setup to connect Claude Code, Antigravity, Codex, or any MCP client TO your brain",
+      "Below (External tool servers): give sumiq-brain's own chat agents extra tools via Web URL or local command (${ENV_VAR})",
+      "Click Test connection to preview discovered tools, and toggle Everywhere to share a server across all chats & projects",
     ],
   },
   {
