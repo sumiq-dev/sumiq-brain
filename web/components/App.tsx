@@ -28,6 +28,7 @@ import { NoteLinks, NotePanel } from "./Notes";
 import { RecipesDialog } from "./Recipes";
 import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
+import { ThemeToggle } from "./ThemeToggle";
 import { SettingsDialog } from "./SettingsModal";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -42,7 +43,7 @@ function Login({ onDone }: { onDone: () => void }) {
         }}
       >
         <Mark className="login-mark" />
-        <h1>AI Brain</h1>
+        <h1>sumiq-brain</h1>
         <p>Enter the access token (BRAIN_TOKEN) to open your brain.</p>
         {/* A fixed username lets password managers (e.g. KeePassXC-Browser) match and fill the token. */}
         <input type="text" name="username" autoComplete="username" value="ai-brain" readOnly hidden />
@@ -423,9 +424,12 @@ export default function App() {
       <div className={`app${menu ? " menu-open" : ""}${note ? " with-note" : ""}`}>
         <aside className="sidebar">
           <div className="masthead">
-            <div className="brand">
-              <Mark />
-              <span>AI Brain</span>
+            <div className="brand-row">
+              <div className="brand">
+                <Mark />
+                <span>sumiq-brain</span>
+              </div>
+              <ThemeToggle />
             </div>
             <nav className="views" aria-label="Views">
               {/* This is the chat screen: the brain map replaces it entirely (see above). */}
@@ -692,7 +696,7 @@ export default function App() {
             <div className="save-offer" role="status">
               <span className="save-offer-text">
                 Allow computer <strong>{pairPrompt.name}</strong>
-                {pairPrompt.system ? ` (${pairPrompt.system})` : ""} to connect to AI Brain?
+                {pairPrompt.system ? ` (${pairPrompt.system})` : ""} to connect to sumiq-brain?
               </span>
               <button
                 className="btn small primary"

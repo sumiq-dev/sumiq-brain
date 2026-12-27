@@ -144,8 +144,8 @@ export function GardenerDialog({
         </div>
         <p className="muted">
           Keeps the brain easy to navigate: brings folder indexes up to date, splits ones that got too long, repairs
-          links that lead nowhere. It never writes, deletes or merges notes, and a model is only used when there is
-          something to fix.{" "}
+          links that lead nowhere. By default it never deletes or merges notes (unless you enable merges below), and a
+          model is only used when there is something to fix.{" "}
           {state &&
             (state.every_hours > 0
               ? `It runs by itself every ${state.every_hours} hours.`

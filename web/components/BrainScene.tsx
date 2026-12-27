@@ -6,7 +6,7 @@
 // overlay alone still shows the brain.
 
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
-import type { BrainGraph } from "@/lib/graph";
+import { areaSlot, type BrainGraph } from "@/lib/graph";
 import { arc, type Space } from "@/lib/graph3d";
 
 export type SceneHandle = { zoomBy: (factor: number) => void; setZoom: (k: number) => void; fit: () => void };
@@ -18,6 +18,7 @@ type Props = {
   active: string | null; // hovered or selected: its lines are drawn bright
   focus: Set<string> | null; // when set, everything else steps back
   labelled: Set<string>;
+  showLinks?: boolean; // when false, hides ambient cross-links until a node is hovered/selected
   leaderTo: { x: number; y: number } | null; // where the line from the selected point ends
   onSelect: (id: string | null) => void;
   onHover: (id: string | null) => void;
@@ -67,7 +68,7 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
 
   useEffect(() => {
     dirty.current.colors = true;
-  }, [focus, selected]);
+  }, [focus, selected, props.showLinks]);
   useEffect(() => {
     dirty.current.active = true;
   }, [active, space]);
@@ -154,9 +155,18 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
       if (stop) return;
       const css = () => {
         const style = getComputedStyle(host);
+        const ink = new THREE.Color(style.getPropertyValue("--ink").trim() || "#e9e3d6");
+        const areas = [
+          ink,
+          ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => {
+            const v = style.getPropertyValue(`--area-${i}`).trim();
+            return v ? new THREE.Color(v) : ink;
+          }),
+        ];
         return {
-          ink: new THREE.Color(style.getPropertyValue("--ink").trim() || "#e9e3d6"),
+          ink,
           paper: new THREE.Color(style.getPropertyValue("--paper").trim() || "#141311"),
+          areas,
         };
       };
       let tone = css();
@@ -230,8 +240,8 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
         if (e.kind === "contains") tree.push(a.x, a.y, a.z, b.x, b.y, b.z);
         else links.push(...segments(arc(a, b)));
       }
-      const treeLines = line(tree, 0.14);
-      const linkLines = line(links, 0.3);
+      const treeLines = line(tree, 0.24);
+      const linkLines = line(links, 0.09);
       const activeLines = line([], 0.95);
       host.dataset.links = String(graph.edges.filter((e) => e.kind === "link").length);
 
@@ -256,23 +266,24 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
       world.add(new THREE.Points(dustGeometry, dustMaterial));
 
       const paint = () => {
-        const { focus: f, selected: s } = live.current;
+        const { focus: f, selected: s, showLinks = true } = live.current;
         for (const { list, geometry } of clouds) {
           const color = geometry.getAttribute("color") as import("three").BufferAttribute;
           list.forEach((n, i) => {
             // The selected note is drawn by the overlay, in the accent colour.
-            const a = n.id === s ? 0 : f ? (f.has(n.id) ? 1 : 0.2) : 0.72;
+            const a = n.id === s ? 0 : f ? (f.has(n.id) ? 1 : 0.16) : 0.88;
+            const c = tone.areas[areaSlot(n.area)] ?? tone.ink;
             color.setXYZ(
               i,
-              tone.paper.r + (tone.ink.r - tone.paper.r) * a,
-              tone.paper.g + (tone.ink.g - tone.paper.g) * a,
-              tone.paper.b + (tone.ink.b - tone.paper.b) * a,
+              tone.paper.r + (c.r - tone.paper.r) * a,
+              tone.paper.g + (c.g - tone.paper.g) * a,
+              tone.paper.b + (c.b - tone.paper.b) * a,
             );
           });
           color.needsUpdate = true;
         }
-        treeLines.material.opacity = f ? 0.06 : treeLines.opacity;
-        linkLines.material.opacity = f ? 0.1 : linkLines.opacity;
+        treeLines.material.opacity = f ? 0.08 : treeLines.opacity;
+        linkLines.material.opacity = !showLinks ? 0 : f ? 0.04 : linkLines.opacity;
       };
       const lightUp = () => {
         const id = live.current.active;
@@ -304,7 +315,11 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
         dirty.current.colors = true;
       };
       scheme.addEventListener("change", retone);
-      cleanup.push(() => scheme.removeEventListener("change", retone));
+      window.addEventListener("sumiq-theme-change", retone);
+      cleanup.push(() => {
+        scheme.removeEventListener("change", retone);
+        window.removeEventListener("sumiq-theme-change", retone);
+      });
 
       // The brain sits a little above the middle: the name of what is selected stands below it.
       const frameView = () => {
@@ -452,6 +467,7 @@ export const BrainScene = forwardRef<SceneHandle, Props>(function BrainScene(pro
             className={`hud-node ${n.kind}${focus ? (lit ? " lit" : " dim") : ""}${n.id === selected ? " selected" : ""}`}
             style={{ ["--i" as string]: Math.min(i, 60) }}
             data-node={n.id}
+            data-area={areaSlot(n.area)}
             tabIndex={-1}
             aria-label={n.title}
             onClick={(e) => {

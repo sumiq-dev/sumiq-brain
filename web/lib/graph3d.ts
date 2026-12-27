@@ -60,8 +60,8 @@ export function layout3d(graph: BrainGraph): Space {
     const below = children.get(node.id) ?? [];
     const folders = below.filter((n) => n.kind !== "note");
     const notes = below.filter((n) => n.kind === "note");
-    // Notes: a cloud around their folder, larger the more there are, leaning away from the centre.
-    const cloud = 34 + 9 * Math.sqrt(notes.length);
+    // Notes: a compact cloud around their folder, larger the more there are, leaning away from the centre.
+    const cloud = 26 + 6.5 * Math.sqrt(notes.length);
     notes.forEach((n, i) => {
       const p = onSphere(i, notes.length);
       const lean = depth === 0 ? p : norm(add(p, scale(out, 0.9)));

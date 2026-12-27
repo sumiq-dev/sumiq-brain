@@ -17,12 +17,14 @@ import {
 } from "@/lib/graph";
 import { layout3d } from "@/lib/graph3d";
 import { scramble } from "@/lib/motion";
+import { BrainBrowser } from "./BrainBrowser";
 import { BrainLoader } from "./BrainLoader";
 import { BrainScene, type SceneHandle } from "./BrainScene";
 import { Clock } from "./Clock";
 import { GardenerDialog } from "./Gardener";
 import { Mark } from "./Mark";
 import { Markdown, NoteLinks } from "./Notes";
+import { ThemeToggle } from "./ThemeToggle";
 import "./hud.css";
 
 const ZOOMS = [1, 1.7, 2.9, 4.8];
@@ -133,6 +135,12 @@ export function BrainHud({
 }) {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [entered, setEntered] = useState(false);
+  const [mode, setMode] = useState<"map" | "folders">(() => {
+    if (typeof window === "undefined") return "map";
+    return new URLSearchParams(window.location.search).get("mode") === "folders" ? "folders" : "map";
+  });
+  const [showLinks, setShowLinks] = useState(true);
+  const [browseFolder, setBrowseFolder] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
@@ -225,26 +233,34 @@ export function BrainHud({
     setReading(read && !!id);
     setHover(null);
   };
+  const openFolders = (folderId: string | null = null) => {
+    setBrowseFolder(folderId);
+    setReading(false);
+    setMode("folders");
+  };
 
   return (
-    <div className="hud">
-      <BrainScene
-        ref={scene}
-        graph={graph}
-        space={space}
-        selected={selected}
-        active={active}
-        focus={focus}
-        labelled={labelled}
-        leaderTo={selectedNode && calloutTop > 0 && !reading ? { x: narrow ? 20 : 32, y: calloutTop - 16 } : null}
-        onSelect={(id) => select(id)}
-        onHover={setHover}
-        onPointer={(x, y) => setPointer({ x, y })}
-        onZoom={setZoomK}
-      />
+    <div className={`hud${mode === "folders" ? " is-folders" : ""}`}>
+      {mode === "map" && (
+        <BrainScene
+          ref={scene}
+          graph={graph}
+          space={space}
+          selected={selected}
+          active={active}
+          focus={focus}
+          labelled={labelled}
+          showLinks={showLinks}
+          leaderTo={selectedNode && calloutTop > 0 && !reading ? { x: narrow ? 20 : 32, y: calloutTop - 16 } : null}
+          onSelect={(id) => select(id)}
+          onHover={setHover}
+          onPointer={(x, y) => setPointer({ x, y })}
+          onZoom={setZoomK}
+        />
+      )}
 
       <div className="hud-layer">
-        {reading && selectedNode && (
+        {mode === "map" && reading && selectedNode && (
           <NoteSheet
             graph={graph}
             node={selectedNode}
@@ -264,56 +280,84 @@ export function BrainHud({
             </button>
           </nav>
 
-          <div
-            className="hud-group hud-index"
-            style={{ gridColumn: "2 / span 3" }}
-            onPointerLeave={() => setArea(null)}
-          >
-            <span className="hud-bracket">Index</span>
-            {areas.map((a) => (
-              <button
-                key={a.id}
-                className={`hud-item marked${(area ?? selectedNode?.area) === a.area ? " is-active" : ""}`}
-                onPointerEnter={() => setArea(a.area)}
-                onFocus={() => setArea(a.area)}
-                onBlur={() => setArea(null)}
-                onClick={() => select(a.id)}
-              >
-                {a.title}
-                <span className="n">{pad(inArea(a.area))}</span>
-              </button>
-            ))}
+          <div className="hud-group hud-mode" role="group" aria-label="Brain layout">
+            <button
+              type="button"
+              className={`hud-item${mode === "map" ? " is-active" : ""}`}
+              aria-pressed={mode === "map"}
+              onClick={() => setMode("map")}
+            >
+              3D Map
+            </button>
+            <button
+              type="button"
+              className={`hud-item${mode === "folders" ? " is-active" : ""}`}
+              aria-pressed={mode === "folders"}
+              onClick={() =>
+                openFolders(selectedNode?.kind === "folder" ? selectedNode.id : (selectedNode?.parent ?? null))
+              }
+            >
+              Folders
+            </button>
+            <ThemeToggle className="hud-theme-btn" />
           </div>
 
-          <div className="hud-group hud-search" style={{ gridColumn: "6 / span 2" }}>
-            <span className="hud-bracket">Search</span>
-            <input
-              className="hud-field"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search notes…"
-              aria-label="Search notes"
-            />
-            {searching && (
-              <>
-                <span className="hud-hint">
-                  {pad(hits.length)} {hits.length === 1 ? "match" : "matches"}
-                </span>
-                <div className="hud-results">
-                  {hits.slice(0, 8).map((n) => (
-                    <button
-                      key={n.id}
-                      className={`hud-item marked${n.id === selected ? " is-active" : ""}`}
-                      onClick={() => select(n.id)}
-                    >
-                      {n.title}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+          {mode === "map" && (
+            <>
+              <div
+                className="hud-group hud-index"
+                style={{ gridColumn: "2 / span 3" }}
+                onPointerLeave={() => setArea(null)}
+              >
+                <span className="hud-bracket">Index</span>
+                {areas.map((a) => (
+                  <button
+                    key={a.id}
+                    className={`hud-item marked${(area ?? selectedNode?.area) === a.area ? " is-active" : ""}`}
+                    data-area={areaSlot(a.area)}
+                    onPointerEnter={() => setArea(a.area)}
+                    onFocus={() => setArea(a.area)}
+                    onBlur={() => setArea(null)}
+                    onClick={() => select(a.id)}
+                  >
+                    {a.title}
+                    <span className="n">{pad(inArea(a.area))}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="hud-group hud-search" style={{ gridColumn: "6 / span 2" }}>
+                <span className="hud-bracket">Search</span>
+                <input
+                  className="hud-field"
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search notes…"
+                  aria-label="Search notes"
+                />
+                {searching && (
+                  <>
+                    <span className="hud-hint">
+                      {pad(hits.length)} {hits.length === 1 ? "match" : "matches"}
+                    </span>
+                    <div className="hud-results">
+                      {hits.slice(0, 8).map((n) => (
+                        <button
+                          key={n.id}
+                          className={`hud-item marked${n.id === selected ? " is-active" : ""}`}
+                          data-area={areaSlot(n.area)}
+                          onClick={() => select(n.id)}
+                        >
+                          {n.title}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
 
           <div className="hud-group hud-tagline" style={{ gridColumn: "9 / span 3" }}>
             <span>Second brain,</span>
@@ -324,85 +368,113 @@ export function BrainHud({
           Ask the brain →
         </button>
 
-        <div className="hud-pager" aria-label="Zoom level">
-          {ZOOMS.map((z, i) => (
-            <button
-              key={z}
-              className={i === level ? "on" : ""}
-              aria-label={`Zoom level ${i + 1}`}
-              aria-pressed={i === level}
-              onClick={() => scene.current?.setZoom(z)}
-            />
-          ))}
-        </div>
-
-        {selectedNode && !reading ? (
-          <div className="hud-callout" ref={calloutBox}>
-            <div className="tags">
-              <span className="hud-tag">{kindOf(selectedNode)}</span>
-              {selectedNode.area && <span className="hud-tag">{selectedNode.area}</span>}
-              {selectedNode.links > 0 && <span className="hud-tag">{pad(selectedNode.links)} links</span>}
-            </div>
-            <div className="hud-display">
-              <Decode text={selectedNode.title} />
-            </div>
-            {selectedNode.summary && <p className="hud-summary">{selectedNode.summary}</p>}
-            {selectedNode.kind === "note" ? (
-              <button className="hud-btn-text" onClick={() => setReading(true)}>
-                → Open note
-              </button>
-            ) : (
-              <div className="hud-tagrow">
-                {inside.slice(0, 12).map((n) => (
-                  <button key={n.id} className="hud-tag" onClick={() => select(n.id)}>
-                    {n.title}
-                  </button>
-                ))}
-                {inside.length > 12 && <span className="hud-hint">+ {inside.length - 12} more</span>}
-              </div>
-            )}
-          </div>
+        {mode === "folders" ? (
+          <BrainBrowser
+            graph={graph}
+            initialFolder={browseFolder}
+            initialNote={selectedNode?.kind === "note" ? selectedNode.id : null}
+            onShowOnMap={(id) => {
+              setMode("map");
+              select(id, false);
+            }}
+            onSync={refresh}
+            onGarden={() => setGardening(true)}
+          />
         ) : (
-          !reading && (
-            <div className="hud-vault">
-              <span className={`hud-status${total.notes === 0 ? " warn" : ""}`}>
-                {total.notes === 0 ? "No notes yet · drop files into the inbox" : "Brain online"}
-              </span>
-              <div className="hud-display">
-                <Decode text={vault} />
-              </div>
+          <>
+            <div className="hud-pager" aria-label="Zoom level">
+              {ZOOMS.map((z, i) => (
+                <button
+                  key={z}
+                  className={i === level ? "on" : ""}
+                  aria-label={`Zoom level ${i + 1}`}
+                  aria-pressed={i === level}
+                  onClick={() => scene.current?.setZoom(z)}
+                />
+              ))}
             </div>
-          )
-        )}
 
-        <footer className="hud-grid hud-bottom">
-          <div className="hud-tools" style={{ gridColumn: "1 / span 4" }}>
-            <button className="hud-btn-text" onClick={() => scene.current?.zoomBy(1.5)} aria-label="Zoom in">
-              + Zoom
-            </button>
-            <button className="hud-btn-text" onClick={() => scene.current?.zoomBy(1 / 1.5)} aria-label="Zoom out">
-              − Zoom
-            </button>
-            <button className="hud-btn-text" onClick={() => scene.current?.fit()}>
-              ⌖ Fit
-            </button>
-            <button className="hud-btn-text" onClick={refresh}>
-              ↻ Sync
-            </button>
-            <button className="hud-btn-text" onClick={() => setGardening(true)}>
-              ❋ Gardener
-            </button>
-          </div>
-          <div className="hud-count" style={{ gridColumn: "5 / span 4" }}>
-            {pad(total.notes)} notes · {pad(total.folders)} folders · {pad(total.links)} links
-          </div>
-          <div className="hud-coords" style={{ gridColumn: "9 / span 2" }}>
-            X {pointer.x.toFixed(3)} · Y {pointer.y.toFixed(3)}
-          </div>
-          <div className="hud-clockbox" style={{ gridColumn: "11 / span 2" }}>
-            <Clock place={vault} />
-          </div>
-        </footer>
+            {selectedNode && !reading ? (
+              <div className="hud-callout" ref={calloutBox}>
+                <div className="tags">
+                  <span className="hud-tag">{kindOf(selectedNode)}</span>
+                  {selectedNode.area && <span className="hud-tag">{selectedNode.area}</span>}
+                  {selectedNode.links > 0 && <span className="hud-tag">{pad(selectedNode.links)} links</span>}
+                </div>
+                <div className="hud-display">
+                  <Decode text={selectedNode.title} />
+                </div>
+                {selectedNode.summary && <p className="hud-summary">{selectedNode.summary}</p>}
+                {selectedNode.kind === "note" ? (
+                  <button className="hud-btn-text" onClick={() => setReading(true)}>
+                    → Open note
+                  </button>
+                ) : (
+                  <>
+                    <div className="hud-tagrow">
+                      {inside.slice(0, 12).map((n) => (
+                        <button key={n.id} className="hud-tag" onClick={() => select(n.id)}>
+                          {n.title}
+                        </button>
+                      ))}
+                      {inside.length > 12 && <span className="hud-hint">+ {inside.length - 12} more</span>}
+                    </div>
+                    <button className="hud-btn-text" onClick={() => openFolders(selectedNode.id)}>
+                      Browse folder →
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              !reading && (
+                <div className="hud-vault">
+                  <span className={`hud-status${total.notes === 0 ? " warn" : ""}`}>
+                    {total.notes === 0 ? "No notes yet · drop files into the inbox" : "Brain online"}
+                  </span>
+                  <div className="hud-display">
+                    <Decode text={vault} />
+                  </div>
+                </div>
+              )
+            )}
+
+            <footer className="hud-grid hud-bottom">
+              <div className="hud-tools" style={{ gridColumn: "1 / span 4" }}>
+                <button className="hud-btn-text" onClick={() => scene.current?.zoomBy(1.5)} aria-label="Zoom in">
+                  + Zoom
+                </button>
+                <button className="hud-btn-text" onClick={() => scene.current?.zoomBy(1 / 1.5)} aria-label="Zoom out">
+                  − Zoom
+                </button>
+                <button className="hud-btn-text" onClick={() => scene.current?.fit()}>
+                  ⌖ Fit
+                </button>
+                <button
+                  className={`hud-btn-text${showLinks ? " is-on" : ""}`}
+                  aria-pressed={showLinks}
+                  onClick={() => setShowLinks((v) => !v)}
+                >
+                  {showLinks ? "◌ Links" : "◌ Tree"}
+                </button>
+                <button className="hud-btn-text" onClick={refresh}>
+                  ↻ Sync
+                </button>
+                <button className="hud-btn-text" onClick={() => setGardening(true)}>
+                  ❋ Gardener
+                </button>
+              </div>
+              <div className="hud-count" style={{ gridColumn: "5 / span 4" }}>
+                {pad(total.notes)} notes · {pad(total.folders)} folders · {pad(total.links)} links
+              </div>
+              <div className="hud-coords" style={{ gridColumn: "9 / span 2" }}>
+                X {pointer.x.toFixed(3)} · Y {pointer.y.toFixed(3)}
+              </div>
+              <div className="hud-clockbox" style={{ gridColumn: "11 / span 2" }}>
+                <Clock place={vault} />
+              </div>
+            </footer>
+          </>
+        )}
       </div>
       {gardening && (
         <GardenerDialog

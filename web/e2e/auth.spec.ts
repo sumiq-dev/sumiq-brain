@@ -3,7 +3,7 @@ import { composer, open, send, TOKEN } from "./helpers";
 
 test("asks for the access token and opens the brain with it", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "AI Brain" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "sumiq-brain" })).toBeVisible();
   await expect(page.getByText("Enter the access token (BRAIN_TOKEN) to open your brain.")).toBeVisible();
   await expect(page.getByRole("button", { name: "New chat", exact: true })).toHaveCount(0);
 
