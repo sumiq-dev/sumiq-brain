@@ -3,7 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, BulkBatchesState, BulkPlanResult, PlatformSettings, Unauthorized } from "@/lib/api";
 
-export function SettingsDialog({ onClose, onFail }: { onClose: () => void; onFail: (e: unknown) => void }) {
+export function SettingsDialog({
+  onClose,
+  onFail,
+  onTour,
+}: {
+  onClose: () => void;
+  onFail: (e: unknown) => void;
+  onTour?: () => void;
+}) {
   const [tab, setTab] = useState<"settings" | "import">("settings");
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [privacyText, setPrivacyText] = useState("");
@@ -284,6 +292,11 @@ export function SettingsDialog({ onClose, onFail }: { onClose: () => void; onFai
               <button className="btn primary" onClick={saveSettings} disabled={saving}>
                 {saving ? "Saving…" : "Save settings"}
               </button>
+              {onTour && (
+                <button type="button" className="btn" onClick={onTour}>
+                  Start guided tour
+                </button>
+              )}
               {savedMsg && <span className="muted">{savedMsg}</span>}
             </div>
           </div>

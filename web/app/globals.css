@@ -214,6 +214,34 @@ select option, select optgroup { background: var(--surface); color: var(--ink); 
 .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; padding: 4px 2px 0; }
 .brand svg { width: 22px; height: 22px; flex: none; }
 .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.brand-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.tour-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-field);
+  color: var(--ink-2);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
+}
+.tour-trigger:hover { background: var(--fill-hover); border-color: var(--stroke); color: var(--ink); }
+.tour-cta {
+  margin-top: 18px;
+  border: 1px solid var(--hairline);
+  background: var(--fill-field);
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
+}
+.tour-cta:hover { background: var(--fill-hover); border-color: var(--stroke); color: var(--ink); }
 .theme-toggle {
   display: inline-flex;
   align-items: center;
@@ -993,3 +1021,54 @@ p.err::before { background: var(--shu); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Interactive guided tour */
+.tour-root { position: fixed; inset: 0; z-index: 90; pointer-events: auto; }
+.tour-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(12 11 10 / 0.56);
+  backdrop-filter: blur(2px);
+}
+.tour-spot {
+  position: fixed;
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgb(12 11 10 / 0.56), 0 0 0 2px var(--shu), 0 0 0 6px color-mix(in srgb, var(--shu) 24%, transparent);
+  transition: left 240ms var(--ease-expo), top 240ms var(--ease-expo), width 240ms var(--ease-expo), height 240ms var(--ease-expo);
+  pointer-events: none;
+}
+.tour-card {
+  position: fixed;
+  width: min(360px, calc(100vw - 24px));
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--stroke);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 91;
+  animation: pop-in 180ms var(--ease-expo);
+}
+.tour-card.is-centered { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tour-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tour-kicker { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--shu); }
+.tour-card h3 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.25; letter-spacing: -0.015em; }
+.tour-body { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+.tour-tip { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-3); padding-top: 2px; }
+.tour-dots { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+.tour-dots button {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: var(--stroke);
+  transition: width 160ms, background-color 160ms;
+}
+.tour-dots button.is-done { background: color-mix(in srgb, var(--shu) 45%, transparent); }
+.tour-dots button.is-active { width: 20px; background: var(--shu); }
+.tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+.tour-actions { display: flex; align-items: center; gap: 8px; }

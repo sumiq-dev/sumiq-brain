@@ -29,6 +29,7 @@ import { RecipesDialog } from "./Recipes";
 import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
 import { ThemeToggle } from "./ThemeToggle";
+import { GuidedTour, type TourStep } from "./Tour";
 import { SettingsDialog } from "./SettingsModal";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -133,6 +134,8 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(false);
   const [showRecipes, setShowRecipes] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [brainMode, setBrainMode] = useState<"map" | "folders" | null>(null);
   const [projectsCollapsed, setProjectsCollapsed] = useState(false);
 
   useEffect(() => {
@@ -182,6 +185,7 @@ export default function App() {
       const t = params.get("t");
       if (t) setCurrent(t);
       if (params.get("view") === "brain") setView("brain");
+      if (params.get("tour") === "1") setTourOpen(true);
       const n = params.get("note");
       if (n) setNotes([n]);
       const pairId = params.get("pair");
@@ -403,511 +407,558 @@ export default function App() {
     }
   };
 
+  const handleTourNavigate = useCallback((target: TourStep["view"]) => {
+    setShowAccounts(false);
+    setShowProjects(false);
+    setShowRecipes(false);
+    setShowSettings(false);
+    setMenu(false);
+    if (target === "chat") {
+      setView("chat");
+      setBrainMode(null);
+    } else if (target === "brain-map") {
+      setView("brain");
+      setBrainMode("map");
+    } else if (target === "brain-folders") {
+      setView("brain");
+      setBrainMode("folders");
+    }
+  }, []);
+
   if (authNeeded) return <Login onDone={load} />;
-  // The brain map takes the whole screen and brings its own navigation.
-  if (view === "brain") {
-    return (
-      <BrainHud
-        onFail={fail}
-        open={mapNote}
-        onChat={() => {
-          setMapNote(null);
-          setView("chat");
-        }}
-      />
-    );
-  }
 
   const note = notes.at(-1);
   return (
-    <NoteLinks value={openNote}>
-      <div className={`app${menu ? " menu-open" : ""}${note ? " with-note" : ""}`}>
-        <aside className="sidebar">
-          <div className="masthead">
-            <div className="brand-row">
-              <div className="brand">
-                <Mark />
-                <span>sumiq-brain</span>
+    <>
+      {view === "brain" ? (
+        <BrainHud
+          onFail={fail}
+          open={mapNote}
+          forcedMode={brainMode}
+          skipLoader={tourOpen}
+          onChat={() => {
+            setMapNote(null);
+            setBrainMode(null);
+            setView("chat");
+          }}
+        />
+      ) : (
+        <NoteLinks value={openNote}>
+          <div className={`app${menu ? " menu-open" : ""}${note ? " with-note" : ""}`}>
+            <aside className="sidebar">
+              <div className="masthead">
+                <div className="brand-row">
+                  <div className="brand">
+                    <Mark />
+                    <span>sumiq-brain</span>
+                  </div>
+                  <div className="brand-actions">
+                    <button
+                      type="button"
+                      className="tour-trigger"
+                      onClick={() => setTourOpen(true)}
+                      aria-label="Start guided tour"
+                      title="Guided tour"
+                    >
+                      ?
+                    </button>
+                    <ThemeToggle />
+                  </div>
+                </div>
+                <nav className="views" aria-label="Views">
+                  {/* This is the chat screen: the brain map replaces it entirely (see above). */}
+                  <button className="active" aria-current="page">
+                    Chat
+                  </button>
+                  <button onClick={() => setView("brain")}>Brain</button>
+                </nav>
+                <button className="menu-toggle" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+                  {menu ? "Close" : "Threads"}
+                </button>
               </div>
-              <ThemeToggle />
-            </div>
-            <nav className="views" aria-label="Views">
-              {/* This is the chat screen: the brain map replaces it entirely (see above). */}
-              <button className="active" aria-current="page">
-                Chat
-              </button>
-              <button onClick={() => setView("brain")}>Brain</button>
-            </nav>
-            <button className="menu-toggle" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-              {menu ? "Close" : "Threads"}
-            </button>
-          </div>
-          <div className="drawer">
-            <div className="new-chat">
-              <button
-                className="btn primary new-chat-btn"
-                onClick={() => {
-                  if (thread) setNewRecipe(scope ? thread.recipe : plainRecipe); // stay in the open chat's project
-                  setCurrent(null);
-                  setMenu(false);
-                }}
-              >
-                <PlusIcon />
-                {scope ? `New chat in ${recipe?.name}` : "New chat"}
-              </button>
-              <nav className={`scopes${projectsCollapsed ? " collapsed" : ""}`} aria-label="Project">
-                <div className="scopes-head">
+              <div className="drawer">
+                <div className="new-chat">
                   <button
-                    type="button"
-                    className="scopes-toggle field-label"
-                    aria-expanded={!projectsCollapsed}
-                    aria-label={projectsCollapsed ? "Expand projects list" : "Minimize projects list"}
-                    onClick={toggleProjectsCollapsed}
+                    className="btn primary new-chat-btn"
+                    onClick={() => {
+                      if (thread) setNewRecipe(scope ? thread.recipe : plainRecipe); // stay in the open chat's project
+                      setCurrent(null);
+                      setMenu(false);
+                    }}
                   >
-                    <span className="scopes-chevron" aria-hidden>
-                      {projectsCollapsed ? "▸" : "▾"}
-                    </span>
-                    Projects{projectRecipes.length > 0 ? ` (${projectRecipes.length})` : ""}
+                    <PlusIcon />
+                    {scope ? `New chat in ${recipe?.name}` : "New chat"}
+                  </button>
+                  <nav className={`scopes${projectsCollapsed ? " collapsed" : ""}`} aria-label="Project">
+                    <div className="scopes-head">
+                      <button
+                        type="button"
+                        className="scopes-toggle field-label"
+                        aria-expanded={!projectsCollapsed}
+                        aria-label={projectsCollapsed ? "Expand projects list" : "Minimize projects list"}
+                        onClick={toggleProjectsCollapsed}
+                      >
+                        <span className="scopes-chevron" aria-hidden>
+                          {projectsCollapsed ? "▸" : "▾"}
+                        </span>
+                        Projects{projectRecipes.length > 0 ? ` (${projectRecipes.length})` : ""}
+                      </button>
+                      <button
+                        className="btn-text"
+                        onClick={() => {
+                          setShowProjects(true);
+                          setMenu(false);
+                        }}
+                      >
+                        Manage projects
+                      </button>
+                    </div>
+                    {projectsCollapsed ? (
+                      (() => {
+                        const activeProj = projectRecipes.find((r) => r.project === scope);
+                        const activeCount = activeProj
+                          ? threads.filter((t) => t.recipe === activeProj.id).length
+                          : threads.filter((t) => projectOf(t.recipe) === null).length;
+                        return (
+                          <button
+                            className="scope active"
+                            aria-current="true"
+                            onClick={toggleProjectsCollapsed}
+                            title="Click to expand projects list"
+                          >
+                            <span className="scope-name">{activeProj ? activeProj.name : "No project"}</span>
+                            <span className="scope-count">{activeCount}</span>
+                          </button>
+                        );
+                      })()
+                    ) : (
+                      <div className="scopes-list">
+                        <button
+                          className={`scope${scope === null ? " active" : ""}`}
+                          aria-current={scope === null ? "true" : undefined}
+                          onClick={() => chooseScope(null)}
+                        >
+                          <span className="scope-name">No project</span>
+                          <span className="scope-count">
+                            {threads.filter((t) => projectOf(t.recipe) === null).length}
+                          </span>
+                        </button>
+                        {projectRecipes.map((r) => (
+                          <button
+                            key={r.id}
+                            className={`scope${scope === r.project ? " active" : ""}`}
+                            aria-current={scope === r.project ? "true" : undefined}
+                            onClick={() => chooseScope(r.id)}
+                            title={r.workspaces[0]}
+                          >
+                            <span className="scope-name">{r.name}</span>
+                            <span className="scope-count">{threads.filter((t) => t.recipe === r.id).length}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </nav>
+                  {scope === null && plainRecipes.length > 1 && (
+                    <div className="field">
+                      <span className="field-label" aria-hidden>
+                        Agent for new chats
+                      </span>
+                      <select
+                        value={plainRecipes.some((r) => r.id === newRecipe) ? newRecipe : plainRecipe}
+                        onChange={(e) => {
+                          setPlainRecipe(e.target.value);
+                          setNewRecipe(e.target.value);
+                        }}
+                        aria-label="Agent recipe"
+                      >
+                        {plainRecipes.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <nav
+                  className="threads"
+                  aria-label="Conversations"
+                  data-heading={scope ? `Chats in ${recipe?.name}` : "Chats without a project"}
+                >
+                  {scopeThreads.length === 0 && <p className="threads-empty">No chats here yet.</p>}
+                  {scopeThreads.map((t) => (
+                    <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
+                      <button
+                        className="thread-title"
+                        onClick={() => {
+                          setCurrent(t.id);
+                          setMenu(false);
+                        }}
+                        title={t.title}
+                      >
+                        {t.title}
+                        <span className="thread-meta">
+                          {!scope && <>{recipes.find((r) => r.id === t.recipe)?.name || t.recipe} · </>}
+                          {new Date(t.updated).toLocaleDateString()}
+                          {t.saved_to_brain && " · in the brain"}
+                        </span>
+                      </button>
+                      <button
+                        className="thread-delete"
+                        aria-label="Delete conversation"
+                        onClick={async () => {
+                          if (!confirm(`Delete "${t.title}"?`)) return;
+                          try {
+                            await api.deleteThread(t.id);
+                            if (current === t.id) setCurrent(null);
+                            refreshThreads();
+                          } catch (e) {
+                            fail(e);
+                          }
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </nav>
+                <div className="sidebar-foot">
+                  <button
+                    className="btn-text accounts-btn"
+                    onClick={() => {
+                      setShowAccounts(true);
+                      setMenu(false);
+                    }}
+                  >
+                    <span className={`dot${providers.some((p) => p.available) ? " on" : ""}`} aria-hidden />
+                    Accounts
                   </button>
                   <button
                     className="btn-text"
                     onClick={() => {
-                      setShowProjects(true);
+                      setShowRecipes(true);
                       setMenu(false);
                     }}
                   >
-                    Manage projects
+                    Agents &amp; MCP
                   </button>
-                </div>
-                {projectsCollapsed ? (
-                  (() => {
-                    const activeProj = projectRecipes.find((r) => r.project === scope);
-                    const activeCount = activeProj
-                      ? threads.filter((t) => t.recipe === activeProj.id).length
-                      : threads.filter((t) => projectOf(t.recipe) === null).length;
-                    return (
-                      <button
-                        className="scope active"
-                        aria-current="true"
-                        onClick={toggleProjectsCollapsed}
-                        title="Click to expand projects list"
-                      >
-                        <span className="scope-name">{activeProj ? activeProj.name : "No project"}</span>
-                        <span className="scope-count">{activeCount}</span>
-                      </button>
-                    );
-                  })()
-                ) : (
-                  <div className="scopes-list">
-                    <button
-                      className={`scope${scope === null ? " active" : ""}`}
-                      aria-current={scope === null ? "true" : undefined}
-                      onClick={() => chooseScope(null)}
-                    >
-                      <span className="scope-name">No project</span>
-                      <span className="scope-count">{threads.filter((t) => projectOf(t.recipe) === null).length}</span>
-                    </button>
-                    {projectRecipes.map((r) => (
-                      <button
-                        key={r.id}
-                        className={`scope${scope === r.project ? " active" : ""}`}
-                        aria-current={scope === r.project ? "true" : undefined}
-                        onClick={() => chooseScope(r.id)}
-                        title={r.workspaces[0]}
-                      >
-                        <span className="scope-name">{r.name}</span>
-                        <span className="scope-count">{threads.filter((t) => t.recipe === r.id).length}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </nav>
-              {scope === null && plainRecipes.length > 1 && (
-                <div className="field">
-                  <span className="field-label" aria-hidden>
-                    Agent for new chats
-                  </span>
-                  <select
-                    value={plainRecipes.some((r) => r.id === newRecipe) ? newRecipe : plainRecipe}
-                    onChange={(e) => {
-                      setPlainRecipe(e.target.value);
-                      setNewRecipe(e.target.value);
-                    }}
-                    aria-label="Agent recipe"
-                  >
-                    {plainRecipes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-            <nav
-              className="threads"
-              aria-label="Conversations"
-              data-heading={scope ? `Chats in ${recipe?.name}` : "Chats without a project"}
-            >
-              {scopeThreads.length === 0 && <p className="threads-empty">No chats here yet.</p>}
-              {scopeThreads.map((t) => (
-                <div key={t.id} className={`thread ${t.id === current ? "active" : ""}`}>
                   <button
-                    className="thread-title"
+                    className="btn-text"
                     onClick={() => {
-                      setCurrent(t.id);
+                      setShowSettings(true);
                       setMenu(false);
                     }}
-                    title={t.title}
                   >
-                    {t.title}
-                    <span className="thread-meta">
-                      {!scope && <>{recipes.find((r) => r.id === t.recipe)?.name || t.recipe} · </>}
-                      {new Date(t.updated).toLocaleDateString()}
-                      {t.saved_to_brain && " · in the brain"}
-                    </span>
+                    Settings
                   </button>
+                </div>
+              </div>
+            </aside>
+            {showProjects && (
+              <ProjectsDialog
+                onClose={() => setShowProjects(false)}
+                onChat={(recipe) => {
+                  setNewRecipe(recipe);
+                  setCurrent(null);
+                  setView("chat");
+                }}
+                onThread={(id) => {
+                  refreshThreads();
+                  setCurrent(id);
+                  setView("chat");
+                }}
+                onNote={openNote}
+                onChanged={() => {
+                  api.recipes().then(setRecipes).catch(fail);
+                  refreshThreads();
+                }}
+                onFail={fail}
+              />
+            )}
+            {showAccounts && (
+              <AccountsDialog
+                onClose={() => setShowAccounts(false)}
+                onChanged={() => api.providers().then(setProviders).catch(fail)}
+              />
+            )}
+            {showRecipes && (
+              <RecipesDialog
+                recipes={recipes}
+                providers={providers}
+                onClose={() => setShowRecipes(false)}
+                onUse={(rid) => {
+                  setPlainRecipe(rid);
+                  setNewRecipe(rid);
+                  setCurrent(null);
+                  setView("chat");
+                }}
+                onChanged={() => api.recipes().then(setRecipes).catch(fail)}
+                onFail={fail}
+              />
+            )}
+            {showSettings && (
+              <SettingsDialog
+                onClose={() => setShowSettings(false)}
+                onFail={fail}
+                onTour={() => {
+                  setShowSettings(false);
+                  setTourOpen(true);
+                }}
+              />
+            )}
+
+            <main className="main">
+              <header className="topbar">
+                <span className="title">{thread?.title || "New chat"}</span>
+                {recipe?.project && <span className="project-tag">Project</span>}
+                <span className="recipe-name">{recipe?.name}</span>
+                <ToolBadges recipe={recipe} />
+                {recipe?.project && (
+                  <RepoChanges
+                    key={recipe.project}
+                    projectId={recipe.project}
+                    disabled={!!runId}
+                    refreshKey={repoRefresh}
+                    onFail={fail}
+                  />
+                )}
+                {current && items.some((i) => i.kind === "assistant") && (
+                  <SaveToBrain
+                    key={current}
+                    threadId={current}
+                    saved={saved}
+                    disabled={!!runId}
+                    onChange={(next) => {
+                      setSaved(next);
+                      if (next?.status !== saved?.status) refreshThreads();
+                    }}
+                    onFail={fail}
+                  />
+                )}
+              </header>
+
+              {pairPrompt && (
+                <div className="save-offer" role="status">
+                  <span className="save-offer-text">
+                    Allow computer <strong>{pairPrompt.name}</strong>
+                    {pairPrompt.system ? ` (${pairPrompt.system})` : ""} to connect to sumiq-brain?
+                  </span>
                   <button
-                    className="thread-delete"
-                    aria-label="Delete conversation"
+                    className="btn small primary"
                     onClick={async () => {
-                      if (!confirm(`Delete "${t.title}"?`)) return;
                       try {
-                        await api.deleteThread(t.id);
-                        if (current === t.id) setCurrent(null);
-                        refreshThreads();
+                        await api.approveConnectorRequest(pairPrompt.id);
+                        setPairPrompt(null);
+                        const url = new URL(window.location.href);
+                        url.searchParams.delete("pair");
+                        window.history.replaceState(null, "", url);
                       } catch (e) {
                         fail(e);
                       }
                     }}
                   >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </nav>
-            <div className="sidebar-foot">
-              <button
-                className="btn-text accounts-btn"
-                onClick={() => {
-                  setShowAccounts(true);
-                  setMenu(false);
-                }}
-              >
-                <span className={`dot${providers.some((p) => p.available) ? " on" : ""}`} aria-hidden />
-                Accounts
-              </button>
-              <button
-                className="btn-text"
-                onClick={() => {
-                  setShowRecipes(true);
-                  setMenu(false);
-                }}
-              >
-                Agents &amp; MCP
-              </button>
-              <button
-                className="btn-text"
-                onClick={() => {
-                  setShowSettings(true);
-                  setMenu(false);
-                }}
-              >
-                Settings
-              </button>
-            </div>
-          </div>
-        </aside>
-        {showProjects && (
-          <ProjectsDialog
-            onClose={() => setShowProjects(false)}
-            onChat={(recipe) => {
-              setNewRecipe(recipe);
-              setCurrent(null);
-              setView("chat");
-            }}
-            onThread={(id) => {
-              refreshThreads();
-              setCurrent(id);
-              setView("chat");
-            }}
-            onNote={openNote}
-            onChanged={() => {
-              api.recipes().then(setRecipes).catch(fail);
-              refreshThreads();
-            }}
-            onFail={fail}
-          />
-        )}
-        {showAccounts && (
-          <AccountsDialog
-            onClose={() => setShowAccounts(false)}
-            onChanged={() => api.providers().then(setProviders).catch(fail)}
-          />
-        )}
-        {showRecipes && (
-          <RecipesDialog
-            recipes={recipes}
-            providers={providers}
-            onClose={() => setShowRecipes(false)}
-            onUse={(rid) => {
-              setPlainRecipe(rid);
-              setNewRecipe(rid);
-              setCurrent(null);
-              setView("chat");
-            }}
-            onChanged={() => api.recipes().then(setRecipes).catch(fail)}
-            onFail={fail}
-          />
-        )}
-        {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} onFail={fail} />}
-
-        <main className="main">
-          <header className="topbar">
-            <span className="title">{thread?.title || "New chat"}</span>
-            {recipe?.project && <span className="project-tag">Project</span>}
-            <span className="recipe-name">{recipe?.name}</span>
-            <ToolBadges recipe={recipe} />
-            {recipe?.project && (
-              <RepoChanges
-                key={recipe.project}
-                projectId={recipe.project}
-                disabled={!!runId}
-                refreshKey={repoRefresh}
-                onFail={fail}
-              />
-            )}
-            {current && items.some((i) => i.kind === "assistant") && (
-              <SaveToBrain
-                key={current}
-                threadId={current}
-                saved={saved}
-                disabled={!!runId}
-                onChange={(next) => {
-                  setSaved(next);
-                  if (next?.status !== saved?.status) refreshThreads();
-                }}
-                onFail={fail}
-              />
-            )}
-          </header>
-
-          {pairPrompt && (
-            <div className="save-offer" role="status">
-              <span className="save-offer-text">
-                Allow computer <strong>{pairPrompt.name}</strong>
-                {pairPrompt.system ? ` (${pairPrompt.system})` : ""} to connect to sumiq-brain?
-              </span>
-              <button
-                className="btn small primary"
-                onClick={async () => {
-                  try {
-                    await api.approveConnectorRequest(pairPrompt.id);
-                    setPairPrompt(null);
-                    const url = new URL(window.location.href);
-                    url.searchParams.delete("pair");
-                    window.history.replaceState(null, "", url);
-                  } catch (e) {
-                    fail(e);
-                  }
-                }}
-              >
-                Allow
-              </button>
-              <button
-                className="btn small"
-                onClick={async () => {
-                  try {
-                    await api.denyConnectorRequest(pairPrompt.id);
-                  } catch {
-                    // ignore if already expired
-                  }
-                  setPairPrompt(null);
-                  const url = new URL(window.location.href);
-                  url.searchParams.delete("pair");
-                  window.history.replaceState(null, "", url);
-                }}
-              >
-                Deny
-              </button>
-            </div>
-          )}
-
-          {offer && offered && (
-            <div className="save-offer" role="status">
-              <span className="save-offer-text">
-                {offer.saved
-                  ? `“${offered.title}” is being saved into the brain.`
-                  : offer.again
-                    ? `“${offered.title}” has new messages that aren't in the brain yet. Save them?`
-                    : `Save “${offered.title}” into the brain?`}
-              </span>
-              {offer.saved ? (
-                <button className="icon-btn" aria-label="Dismiss" onClick={() => setOffer(null)}>
-                  ×
-                </button>
-              ) : (
-                <>
-                  <button
-                    className="btn small primary"
-                    onClick={() =>
-                      api
-                        .save(offer.id)
-                        .then(() => {
-                          setOffer({ ...offer, saved: true });
-                          refreshThreads();
-                        })
-                        .catch(fail)
-                    }
-                  >
-                    Save
+                    Allow
                   </button>
                   <button
                     className="btn small"
-                    onClick={() => {
-                      api.declineSave(offer.id).catch(fail);
-                      setOffer(null);
+                    onClick={async () => {
+                      try {
+                        await api.denyConnectorRequest(pairPrompt.id);
+                      } catch {
+                        // ignore if already expired
+                      }
+                      setPairPrompt(null);
+                      const url = new URL(window.location.href);
+                      url.searchParams.delete("pair");
+                      window.history.replaceState(null, "", url);
                     }}
                   >
-                    Not now
+                    Deny
                   </button>
-                </>
-              )}
-            </div>
-          )}
-
-          <section className="conversation">
-            {items.length === 0 && !runId && (
-              <div className="empty">
-                <Mark className="empty-mark" />
-                <h2>{recipe?.name || "Standard"}</h2>
-                <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
-                <div className="suggestions">
-                  {SUGGESTIONS.map((s) => (
-                    <button key={s} className="suggestion" onClick={() => setDraft(s)}>
-                      {s}
-                    </button>
-                  ))}
                 </div>
-              </div>
-            )}
-            <Conversation
-              items={items}
-              running={!!runId}
-              onDecide={(id, ok, rem) => api.decide(id, ok, rem).catch(fail)}
-            />
-            {runId && <div className="thinking">Working…</div>}
-            <div ref={bottom} />
-          </section>
+              )}
 
-          {error && (
-            <div className="error-banner" role="alert">
-              {error}
-              <button onClick={() => setError(null)} aria-label="Dismiss">
-                ×
-              </button>
-            </div>
-          )}
+              {offer && offered && (
+                <div className="save-offer" role="status">
+                  <span className="save-offer-text">
+                    {offer.saved
+                      ? `“${offered.title}” is being saved into the brain.`
+                      : offer.again
+                        ? `“${offered.title}” has new messages that aren't in the brain yet. Save them?`
+                        : `Save “${offered.title}” into the brain?`}
+                  </span>
+                  {offer.saved ? (
+                    <button className="icon-btn" aria-label="Dismiss" onClick={() => setOffer(null)}>
+                      ×
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="btn small primary"
+                        onClick={() =>
+                          api
+                            .save(offer.id)
+                            .then(() => {
+                              setOffer({ ...offer, saved: true });
+                              refreshThreads();
+                            })
+                            .catch(fail)
+                        }
+                      >
+                        Save
+                      </button>
+                      <button
+                        className="btn small"
+                        onClick={() => {
+                          api.declineSave(offer.id).catch(fail);
+                          setOffer(null);
+                        }}
+                      >
+                        Not now
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
 
-          <footer className="composer">
-            <div
-              className={`composer-box${dropping ? " dropping" : ""}`}
-              onDragOver={(e) => {
-                if (!e.dataTransfer.types.includes("Files")) return;
-                e.preventDefault();
-                setDropping(true);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
-              }}
-              onDrop={(e) => {
-                if (!e.dataTransfer.files.length) return;
-                e.preventDefault();
-                setDropping(false);
-                attach([...e.dataTransfer.files]);
-              }}
-            >
-              <PendingFiles files={files} onRemove={detach} />
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onPaste={(e) => {
-                  if (!e.clipboardData.files.length) return; // a pasted screenshot or copied file
-                  e.preventDefault();
-                  attach([...e.clipboardData.files]);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-                placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
-                rows={Math.min(8, Math.max(2, draft.split("\n").length))}
-              />
-              <div className="composer-bar">
-                <input
-                  ref={filePicker}
-                  type="file"
-                  multiple
-                  hidden
-                  aria-label="Files to attach"
-                  onChange={(e) => {
-                    attach([...(e.target.files || [])]);
-                    e.target.value = ""; // the same file can be picked again
-                  }}
-                />
-                <button
-                  className="attach-button"
-                  aria-label="Attach files"
-                  title="Attach files"
-                  onClick={() => filePicker.current?.click()}
-                >
-                  <PaperclipIcon />
-                </button>
-                <VoiceInput
-                  nativeAudio={modelSupportsAudio(providers, options)}
-                  disabled={!!runId}
-                  onAudioFile={(file) => attach([file])}
-                  onTranscript={(spoken) => setDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))}
-                  onFail={fail}
-                />
-                <ChatControls
-                  providers={providers}
-                  options={options}
-                  recipe={recipe}
-                  onChange={changeOptions}
-                  onAccounts={() => setShowAccounts(true)}
-                />
-                {runId ? (
-                  <button className="btn send stop" onClick={() => api.cancel(runId).catch(fail)}>
-                    <span className="stop-square" aria-hidden />
-                    Stop
-                  </button>
-                ) : (
-                  <button className="btn primary send" onClick={send} disabled={!canSend}>
-                    Send
-                    <SendIcon />
-                  </button>
+              <section className="conversation">
+                {items.length === 0 && !runId && (
+                  <div className="empty">
+                    <Mark className="empty-mark" />
+                    <h2>{recipe?.name || "Standard"}</h2>
+                    <p>{recipe?.description || "Ask anything; your brain is the agent's memory."}</p>
+                    <div className="suggestions">
+                      {SUGGESTIONS.map((s) => (
+                        <button key={s} className="suggestion" onClick={() => setDraft(s)}>
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" className="tour-cta" onClick={() => setTourOpen(true)}>
+                      New here? Take a 1-minute guided tour →
+                    </button>
+                  </div>
                 )}
-              </div>
-            </div>
-            <p className="composer-hint">Agents can make mistakes. Your notes stay as plain files in your vault.</p>
-          </footer>
-        </main>
-        {note && (
-          <NotePanel
-            target={note}
-            onBack={notes.length > 1 ? () => setNotes((was) => was.slice(0, -1)) : undefined}
-            onClose={closeNote}
-            onMap={(path) => {
-              setMapNote(path);
-              setView("brain");
-            }}
-            onFail={fail}
-          />
-        )}
-      </div>
-    </NoteLinks>
+                <Conversation
+                  items={items}
+                  running={!!runId}
+                  onDecide={(id, ok, rem) => api.decide(id, ok, rem).catch(fail)}
+                />
+                {runId && <div className="thinking">Working…</div>}
+                <div ref={bottom} />
+              </section>
+
+              {error && (
+                <div className="error-banner" role="alert">
+                  {error}
+                  <button onClick={() => setError(null)} aria-label="Dismiss">
+                    ×
+                  </button>
+                </div>
+              )}
+
+              <footer className="composer">
+                <div
+                  className={`composer-box${dropping ? " dropping" : ""}`}
+                  onDragOver={(e) => {
+                    if (!e.dataTransfer.types.includes("Files")) return;
+                    e.preventDefault();
+                    setDropping(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+                  }}
+                  onDrop={(e) => {
+                    if (!e.dataTransfer.files.length) return;
+                    e.preventDefault();
+                    setDropping(false);
+                    attach([...e.dataTransfer.files]);
+                  }}
+                >
+                  <PendingFiles files={files} onRemove={detach} />
+                  <textarea
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onPaste={(e) => {
+                      if (!e.clipboardData.files.length) return; // a pasted screenshot or copied file
+                      e.preventDefault();
+                      attach([...e.clipboardData.files]);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        send();
+                      }
+                    }}
+                    placeholder={runId ? "Answering…" : "Message (Enter to send, Shift+Enter for a new line)"}
+                    rows={Math.min(8, Math.max(2, draft.split("\n").length))}
+                  />
+                  <div className="composer-bar">
+                    <input
+                      ref={filePicker}
+                      type="file"
+                      multiple
+                      hidden
+                      aria-label="Files to attach"
+                      onChange={(e) => {
+                        attach([...(e.target.files || [])]);
+                        e.target.value = ""; // the same file can be picked again
+                      }}
+                    />
+                    <button
+                      className="attach-button"
+                      aria-label="Attach files"
+                      title="Attach files"
+                      onClick={() => filePicker.current?.click()}
+                    >
+                      <PaperclipIcon />
+                    </button>
+                    <VoiceInput
+                      nativeAudio={modelSupportsAudio(providers, options)}
+                      disabled={!!runId}
+                      onAudioFile={(file) => attach([file])}
+                      onTranscript={(spoken) => setDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))}
+                      onFail={fail}
+                    />
+                    <ChatControls
+                      providers={providers}
+                      options={options}
+                      recipe={recipe}
+                      onChange={changeOptions}
+                      onAccounts={() => setShowAccounts(true)}
+                    />
+                    {runId ? (
+                      <button className="btn send stop" onClick={() => api.cancel(runId).catch(fail)}>
+                        <span className="stop-square" aria-hidden />
+                        Stop
+                      </button>
+                    ) : (
+                      <button className="btn primary send" onClick={send} disabled={!canSend}>
+                        Send
+                        <SendIcon />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="composer-hint">Agents can make mistakes. Your notes stay as plain files in your vault.</p>
+              </footer>
+            </main>
+            {note && (
+              <NotePanel
+                target={note}
+                onBack={notes.length > 1 ? () => setNotes((was) => was.slice(0, -1)) : undefined}
+                onClose={closeNote}
+                onMap={(path) => {
+                  setMapNote(path);
+                  setView("brain");
+                }}
+                onFail={fail}
+              />
+            )}
+          </div>
+        </NoteLinks>
+      )}
+      <GuidedTour open={tourOpen} onClose={() => setTourOpen(false)} onNavigate={handleTourNavigate} />
+    </>
   );
 }

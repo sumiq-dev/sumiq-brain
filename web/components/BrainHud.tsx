@@ -128,18 +128,24 @@ export function BrainHud({
   onFail,
   onChat,
   open,
+  forcedMode,
+  skipLoader,
 }: {
   onFail: (e: unknown) => void;
   onChat: () => void;
   open?: string | null; // a note to start on, opened for reading (its path or name)
+  forcedMode?: "map" | "folders" | null;
+  skipLoader?: boolean;
 }) {
   const [graph, setGraph] = useState<Graph | null>(null);
-  const [entered, setEntered] = useState(false);
+  const [entered, setEntered] = useState(Boolean(skipLoader));
   const [mode, setMode] = useState<"map" | "folders">(() => {
+    if (forcedMode) return forcedMode;
     if (typeof window === "undefined") return "map";
     return new URLSearchParams(window.location.search).get("mode") === "folders" ? "folders" : "map";
   });
   const [showLinks, setShowLinks] = useState(true);
+  const [indexCollapsed, setIndexCollapsed] = useState(false);
   const [browseFolder, setBrowseFolder] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
@@ -158,6 +164,30 @@ export function BrainHud({
   useEffect(() => {
     refresh();
   }, [refresh]);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("sumiq-brain-index-collapsed") === "1") setIndexCollapsed(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const toggleIndexCollapsed = () => {
+    setIndexCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("sumiq-brain-index-collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (forcedMode) setMode(forcedMode);
+  }, [forcedMode]);
+  useEffect(() => {
+    if (skipLoader) setEntered(true);
+  }, [skipLoader]);
   useEffect(() => {
     const id = graph && open ? resolveNote(graph, open) : null;
     if (!id) return;
@@ -305,25 +335,37 @@ export function BrainHud({
           {mode === "map" && (
             <>
               <div
-                className="hud-group hud-index"
+                className={`hud-group hud-index${indexCollapsed ? " is-collapsed" : ""}`}
                 style={{ gridColumn: "2 / span 3" }}
                 onPointerLeave={() => setArea(null)}
               >
-                <span className="hud-bracket">Index</span>
-                {areas.map((a) => (
-                  <button
-                    key={a.id}
-                    className={`hud-item marked${(area ?? selectedNode?.area) === a.area ? " is-active" : ""}`}
-                    data-area={areaSlot(a.area)}
-                    onPointerEnter={() => setArea(a.area)}
-                    onFocus={() => setArea(a.area)}
-                    onBlur={() => setArea(null)}
-                    onClick={() => select(a.id)}
-                  >
-                    {a.title}
-                    <span className="n">{pad(inArea(a.area))}</span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  className="hud-bracket hud-index-toggle"
+                  aria-expanded={!indexCollapsed}
+                  aria-label={indexCollapsed ? "Expand index" : "Collapse index"}
+                  onClick={toggleIndexCollapsed}
+                >
+                  <span>Index</span>
+                  <span className="hud-index-meta" aria-hidden>
+                    {indexCollapsed ? `${pad(total.notes)} ▸` : "▾"}
+                  </span>
+                </button>
+                {!indexCollapsed &&
+                  areas.map((a) => (
+                    <button
+                      key={a.id}
+                      className={`hud-item marked${(area ?? selectedNode?.area) === a.area ? " is-active" : ""}`}
+                      data-area={areaSlot(a.area)}
+                      onPointerEnter={() => setArea(a.area)}
+                      onFocus={() => setArea(a.area)}
+                      onBlur={() => setArea(null)}
+                      onClick={() => select(a.id)}
+                    >
+                      {a.title}
+                      <span className="n">{pad(inArea(a.area))}</span>
+                    </button>
+                  ))}
               </div>
 
               <div className="hud-group hud-search" style={{ gridColumn: "6 / span 2" }}>
