@@ -177,7 +177,7 @@ jobs:
           exit 1
       - name: The web UI is served and the API wants the token
         run: |
-          curl -fsS http://127.0.0.1:8780/ | grep -q "AI Brain"
+          curl -fsS http://127.0.0.1:8780/ | grep -q "sumiq-brain"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8780/api/threads)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer ci-only-token' http://127.0.0.1:8780/api/threads)" = 200
       # The container starts as root only to match the host user (see docker/entrypoint.sh).
