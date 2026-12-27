@@ -4,16 +4,22 @@ import { useCallback, useEffect, useState } from "react";
 import { api, BulkBatchesState, BulkPlanResult, PlatformSettings, Unauthorized } from "@/lib/api";
 
 export function SettingsDialog({
+  forcedTab,
   onClose,
   onFail,
   onTour,
 }: {
+  forcedTab?: "settings" | "import" | null;
   onClose: () => void;
   onFail: (e: unknown) => void;
   onTour?: () => void;
 }) {
-  const [tab, setTab] = useState<"settings" | "import">("settings");
+  const [tab, setTab] = useState<"settings" | "import">(forcedTab || "settings");
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+
+  useEffect(() => {
+    if (forcedTab) setTab(forcedTab);
+  }, [forcedTab]);
   const [privacyText, setPrivacyText] = useState("");
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);

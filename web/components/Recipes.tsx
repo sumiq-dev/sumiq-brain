@@ -294,6 +294,7 @@ function TestResultBanner({ result }: { result: McpTestResult }) {
 export function RecipesDialog({
   recipes,
   providers,
+  forcedTab,
   onClose,
   onUse,
   onChanged,
@@ -301,17 +302,25 @@ export function RecipesDialog({
 }: {
   recipes: Recipe[];
   providers: ProviderInfo[];
+  forcedTab?: Tab | null;
   onClose: () => void;
   onUse: (recipeId: string) => void;
   onChanged: () => void;
   onFail: (e: unknown) => void;
 }) {
   const plain = recipes.filter((r) => !r.project);
-  const [tab, setTab] = useState<Tab>("mcp");
+  const [tab, setTab] = useState<Tab>(forcedTab || "mcp");
   const [servers, setServers] = useState<SavedMcpServer[]>([]);
   const [loadingMcp, setLoadingMcp] = useState(true);
   const [mcpForm, setMcpForm] = useState<McpFormState | null>(null);
   const [agentForm, setAgentForm] = useState<AgentFormState | null>(null);
+
+  useEffect(() => {
+    if (!forcedTab) return;
+    setTab(forcedTab);
+    setMcpForm(null);
+    setAgentForm(null);
+  }, [forcedTab]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);

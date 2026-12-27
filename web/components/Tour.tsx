@@ -1,18 +1,22 @@
 "use client";
 
-// Interactive spotlight guided tour across Chat, 3D Brain Map, and Folders workspace.
-// Automatically switches views, tracks the highlighted target across resizes, keeps the card inside
-// the viewport, and supports keyboard navigation (ArrowRight/ArrowLeft/Escape).
+// Interactive spotlight guided tour across Chat, Agents & MCP, Settings, 3D Brain Map, and Folders.
+// Opens real dialogs and switches views live, tracks target geometry across resizes, measures its own
+// height so it never overlaps the highlighted region, and supports ArrowRight/ArrowLeft/Escape.
 
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+export type TourView =
+  "chat" | "modal-mcp" | "modal-agents" | "modal-settings" | "modal-import" | "brain-map" | "brain-folders";
 
 export type TourStep = {
   id: string;
-  view: "chat" | "brain-map" | "brain-folders";
+  view: TourView;
   selector?: string; // CSS selector to spotlight; omitted => centered welcome/finish card
   kicker: string;
   title: string;
   body: string;
+  bullets?: string[];
   tip?: string;
 };
 
@@ -22,7 +26,7 @@ export const TOUR_STEPS: TourStep[] = [
     view: "chat",
     kicker: "Welcome",
     title: "Your portable second brain & MCP hub",
-    body: "Everything lives as plain markdown notes inside one folder — readable in Obsidian, versioned in git, and kept tidy by AI agents. Let's take a quick 1-minute look around.",
+    body: "Everything lives as plain markdown notes inside one folder — readable in Obsidian, versioned in git, and maintained by AI agents. Let's walk through the key controls in about a minute.",
     tip: "Use Next / Back, arrow keys, or press Esc anytime to exit.",
   },
   {
@@ -31,7 +35,7 @@ export const TOUR_STEPS: TourStep[] = [
     selector: ".composer-box",
     kicker: "Chat & input",
     title: "Ask, attach files, or speak",
-    body: "Chat with agents that navigate your folder indexes instead of stuffing the whole vault into context. Drop PDFs, Office docs, or images — or tap the mic for hybrid voice input.",
+    body: "Agents navigate your folder indexes instead of loading the entire vault into context. Drop PDFs, Office docs, or images — or tap the mic for hybrid voice input.",
     tip: "Click any [[note]] chip in an answer to open the note side-by-side.",
   },
   {
@@ -40,7 +44,7 @@ export const TOUR_STEPS: TourStep[] = [
     selector: ".composer-bar .controls",
     kicker: "Models & safety",
     title: "Any provider, clear guardrails",
-    body: "Switch between Claude, ChatGPT/Codex, Google Antigravity, API keys, or local Ollama per chat. Set access to Read only, Ask before changes, or Full auto, and toggle Web search.",
+    body: "Pick Claude, ChatGPT/Codex, Google Antigravity, API keys, or local Ollama per chat. Control permissions (Read only, Ask before changes, Full auto) and toggle Web search.",
   },
   {
     id: "save",
@@ -48,15 +52,67 @@ export const TOUR_STEPS: TourStep[] = [
     selector: ".topbar",
     kicker: "Memory",
     title: "Turn chats into lasting notes",
-    body: "Click Save to brain (or turn on auto-save in Settings) to redact secrets and have the Librarian distill decisions, facts, and todos into linked notes — with per-note diffs and Undo.",
+    body: "Click Save to brain (or enable auto-save) to redact secrets and have the Librarian distill decisions, facts, and todos into linked notes — with per-note diffs and Undo.",
   },
   {
-    id: "tools",
+    id: "accounts",
     view: "chat",
-    selector: ".sidebar-foot",
-    kicker: "Setup & privacy",
-    title: "Accounts, external MCPs & local-only privacy",
-    body: "Sign in to subscriptions or GitHub under Accounts. Add external MCP servers once in Agents & MCP, and configure local-only privacy paths or bulk folder imports in Settings.",
+    selector: ".accounts-btn",
+    kicker: "Accounts",
+    title: "Sign in via official CLIs",
+    body: "Connect your own Claude, ChatGPT, Google Antigravity, or GitHub accounts here. Sign-in happens inside the official vendor CLIs — sumiq-brain never stores your credentials.",
+  },
+  {
+    id: "mcp-servers",
+    view: "modal-mcp",
+    selector: ".modal",
+    kicker: "Agents & MCP · Tab 1",
+    title: "Global MCP tool servers",
+    body: "Connect external tools once — browsers, GitHub, calendars, databases, or local stdio scripts — and share them across your workspace.",
+    bullets: [
+      "Web URL (Streamable HTTP) or Local command (stdio) with ${ENV_VAR} support",
+      "Starter presets (+ Playwright browser, + Memory) and live Test connection showing discovered tools",
+      "Toggle Use in all chats & projects (Everywhere) or keep a server scoped to specific agents",
+    ],
+  },
+  {
+    id: "agents",
+    view: "modal-agents",
+    selector: ".modal",
+    kicker: "Agents & MCP · Tab 2",
+    title: "Custom agent recipes",
+    body: "Create reusable specialists (such as Bookkeeper or Researcher) without editing YAML files — every agent gets full access to your brain.",
+    bullets: [
+      "Set custom instructions, default provider/model, and per-agent conversation auto-save",
+      "Grant optional Files, Shell (with command allowlist), Web search, or Bookkeeping ledger (exact Decimal CSV)",
+      "Check which saved MCP servers each agent may call, and require approval before risky writes",
+    ],
+  },
+  {
+    id: "settings-platform",
+    view: "modal-settings",
+    selector: ".modal",
+    kicker: "Settings · Platform",
+    title: "Auto-save, Gardener & local-only privacy",
+    body: "Control how your brain saves, cleans itself, and protects sensitive folders across every model.",
+    bullets: [
+      "Conversations: Ask / Always / Never, min turns, idle timer, and keep_transcript toggle",
+      "Gardener & Projects: automatic schedule, duplicate-merge permission, and code-map refresh threshold",
+      "Privacy (local_only_paths): glob patterns (e.g. areas/finance/**) blocked from cloud models so they stay strictly on local Ollama",
+    ],
+  },
+  {
+    id: "settings-import",
+    view: "modal-import",
+    selector: ".modal",
+    kicker: "Settings · Bulk import",
+    title: "Import whole folders with cost estimates",
+    body: "Bring existing document archives (PDFs, scanned OCR, Office, audio/video, markdown) into the brain unattended.",
+    bullets: [
+      "Estimate first: scans recursively, deduplicates by sha256, and shows tokens + USD before spending anything",
+      "Resumable checkpoints: survives restarts or provider outages and picks up where it left off",
+      "Optional Extract-only mode or USD budget cap per batch",
+    ],
   },
   {
     id: "brain-map",
@@ -64,29 +120,21 @@ export const TOUR_STEPS: TourStep[] = [
     selector: ".hud-index",
     kicker: "3D Brain",
     title: "See your vault as a living constellation",
-    body: "Each top-level area has its own color cluster. Hover an index folder to focus it, click any node to inspect its links, toggle Links / Tree, or run the Gardener to keep indexes clean.",
+    body: "Each top-level area has its own color cluster. Hover an index folder to focus it, collapse Index ▾ for an unobstructed view, toggle Links / Tree, or run the Gardener.",
   },
   {
     id: "brain-folders",
     view: "brain-folders",
     selector: ".br-tree",
-    kicker: "Organized browsing",
-    title: "Browse cleanly in 3-pane Folders mode",
-    body: "Switch to Folders anytime for a structured view: collapsible folder tree on the left, searchable and sortable note cards in the middle, and a live reader with backlinks on the right.",
-  },
-  {
-    id: "finish",
-    view: "chat",
-    kicker: "Ready",
-    title: "Plug into your coding tools & start building",
-    body: "Connect Claude Code, Codex, or Antigravity directly over MCP (/mcp or brain serve), drop documents into inbox/, or attach local code repos under Projects.",
-    tip: "You can replay this tour anytime from the ? button in the sidebar or Settings.",
+    kicker: "Folders & MCP hub",
+    title: "Browse cleanly — or plug in your coding CLIs",
+    body: "Use Folders for a structured 3-pane reader (collapsible folder tree, searchable/sortable cards, live backlinks), and connect Claude Code, Codex, or Antigravity directly over MCP (/mcp or brain serve).",
+    tip: "Replay this tour anytime from the ? button in the sidebar or Settings.",
   },
 ];
 
 const PAD = 8;
-const CARD_W = 360;
-const CARD_EST_H = 250;
+const CARD_W = 376;
 
 type Rect = { left: number; top: number; width: number; height: number };
 
@@ -107,37 +155,36 @@ function measure(selector?: string): Rect | null {
   };
 }
 
-function placeCard(spot: Rect | null): { left: number; top: number; centered: boolean } {
+function placeCard(spot: Rect | null, cardH: number): { left: number; top: number; centered: boolean } {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const w = Math.min(CARD_W, vw - 24);
+  const h = Math.max(200, Math.min(cardH || 280, vh - 32));
   if (!spot || vw < 640) {
-    return { left: Math.round((vw - w) / 2), top: Math.round(Math.max(24, (vh - CARD_EST_H) / 2)), centered: true };
+    return { left: Math.round((vw - w) / 2), top: Math.round(Math.max(16, (vh - h) / 2)), centered: true };
   }
   const margin = 16;
   const gap = 14;
-  // Try right, then below, then above, then left; clamp cleanly inside the viewport.
-  let left = spot.left + spot.width + gap;
-  let top = spot.top;
-  if (left + w + margin > vw) {
-    // Try below
-    if (spot.top + spot.height + gap + CARD_EST_H + margin <= vh) {
-      left = spot.left;
-      top = spot.top + spot.height + gap;
-    } else if (spot.top - gap - CARD_EST_H >= margin) {
-      // Try above
-      left = spot.left;
-      top = spot.top - gap - CARD_EST_H;
-    } else if (spot.left - gap - w >= margin) {
-      // Try left
-      left = spot.left - gap - w;
-      top = spot.top;
-    } else {
-      return { left: Math.round((vw - w) / 2), top: Math.round(Math.max(24, (vh - CARD_EST_H) / 2)), centered: true };
-    }
+  // Prefer right, then left, then below, then above — never overlapping the spotlighted rect.
+  let left: number;
+  let top: number;
+  if (spot.left + spot.width + gap + w + margin <= vw) {
+    left = spot.left + spot.width + gap;
+    top = Math.max(margin, Math.min(vh - h - margin, spot.top));
+  } else if (spot.left - gap - w >= margin) {
+    left = spot.left - gap - w;
+    top = Math.max(margin, Math.min(vh - h - margin, spot.top));
+  } else if (spot.top + spot.height + gap + h + margin <= vh) {
+    left = Math.max(margin, Math.min(vw - w - margin, spot.left));
+    top = spot.top + spot.height + gap;
+  } else if (spot.top - gap - h >= margin) {
+    left = Math.max(margin, Math.min(vw - w - margin, spot.left));
+    top = spot.top - gap - h;
+  } else {
+    // Fallback for tall/wide targets on smaller screens: dock bottom-right so target stays mostly visible.
+    left = Math.max(margin, vw - w - margin);
+    top = Math.max(margin, vh - h - margin);
   }
-  left = Math.max(margin, Math.min(vw - w - margin, left));
-  top = Math.max(margin, Math.min(vh - CARD_EST_H - margin, top));
   return { left: Math.round(left), top: Math.round(top), centered: false };
 }
 
@@ -148,10 +195,12 @@ export function GuidedTour({
 }: {
   open: boolean;
   onClose: () => void;
-  onNavigate: (view: TourStep["view"]) => void;
+  onNavigate: (view: TourView) => void;
 }) {
   const [index, setIndex] = useState(0);
   const [spot, setSpot] = useState<Rect | null>(null);
+  const [cardH, setCardH] = useState(280);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   const step = TOUR_STEPS[index] ?? TOUR_STEPS[0];
 
@@ -176,12 +225,12 @@ export function GuidedTour({
   const recalc = useCallback(() => {
     if (!open) return;
     setSpot(measure(step.selector));
+    if (cardRef.current) setCardH(cardRef.current.offsetHeight);
   }, [open, step.selector]);
 
   useLayoutEffect(() => {
     if (!open) return;
     recalc();
-    // Re-measure shortly after view switches so new DOM/panels have settled.
     const t1 = setTimeout(recalc, 120);
     const t2 = setTimeout(recalc, 350);
     window.addEventListener("resize", recalc);
@@ -192,13 +241,14 @@ export function GuidedTour({
       window.removeEventListener("resize", recalc);
       window.removeEventListener("scroll", recalc, true);
     };
-  }, [open, recalc]);
+  }, [open, index, recalc]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         finish();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
@@ -215,7 +265,7 @@ export function GuidedTour({
 
   if (!open) return null;
 
-  const pos = placeCard(spot);
+  const pos = placeCard(spot, cardH);
   const last = index === TOUR_STEPS.length - 1;
 
   return (
@@ -231,6 +281,7 @@ export function GuidedTour({
       )}
 
       <div
+        ref={cardRef}
         className={`tour-card${pos.centered ? " is-centered" : ""}`}
         style={pos.centered ? undefined : { left: pos.left, top: pos.top }}
       >
@@ -244,6 +295,13 @@ export function GuidedTour({
         </div>
         <h3>{step.title}</h3>
         <p className="tour-body">{step.body}</p>
+        {step.bullets && step.bullets.length > 0 && (
+          <ul className="tour-bullets">
+            {step.bullets.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )}
         {step.tip && <p className="tour-tip">{step.tip}</p>}
         <div className="tour-dots" aria-hidden>
           {TOUR_STEPS.map((s, i) => (

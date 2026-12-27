@@ -29,7 +29,7 @@ import { RecipesDialog } from "./Recipes";
 import { RepoChanges } from "./RepoChanges";
 import { SaveToBrain } from "./SaveToBrain";
 import { ThemeToggle } from "./ThemeToggle";
-import { GuidedTour, type TourStep } from "./Tour";
+import { GuidedTour, type TourView } from "./Tour";
 import { SettingsDialog } from "./SettingsModal";
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -133,7 +133,9 @@ export default function App() {
   const [showAccounts, setShowAccounts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showRecipes, setShowRecipes] = useState(false);
+  const [recipesTab, setRecipesTab] = useState<"mcp" | "agents" | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"settings" | "import" | null>(null);
   const [tourOpen, setTourOpen] = useState(false);
   const [brainMode, setBrainMode] = useState<"map" | "folders" | null>(null);
   const [projectsCollapsed, setProjectsCollapsed] = useState(false);
@@ -407,15 +409,37 @@ export default function App() {
     }
   };
 
-  const handleTourNavigate = useCallback((target: TourStep["view"]) => {
+  const handleTourNavigate = useCallback((target: TourView) => {
     setShowAccounts(false);
     setShowProjects(false);
     setShowRecipes(false);
+    setRecipesTab(null);
     setShowSettings(false);
+    setSettingsTab(null);
     setMenu(false);
     if (target === "chat") {
       setView("chat");
       setBrainMode(null);
+    } else if (target === "modal-mcp") {
+      setView("chat");
+      setBrainMode(null);
+      setRecipesTab("mcp");
+      setShowRecipes(true);
+    } else if (target === "modal-agents") {
+      setView("chat");
+      setBrainMode(null);
+      setRecipesTab("agents");
+      setShowRecipes(true);
+    } else if (target === "modal-settings") {
+      setView("chat");
+      setBrainMode(null);
+      setSettingsTab("settings");
+      setShowSettings(true);
+    } else if (target === "modal-import") {
+      setView("chat");
+      setBrainMode(null);
+      setSettingsTab("import");
+      setShowSettings(true);
     } else if (target === "brain-map") {
       setView("brain");
       setBrainMode("map");
@@ -423,6 +447,14 @@ export default function App() {
       setView("brain");
       setBrainMode("folders");
     }
+  }, []);
+
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+    setShowRecipes(false);
+    setRecipesTab(null);
+    setShowSettings(false);
+    setSettingsTab(null);
   }, []);
 
   if (authNeeded) return <Login onDone={load} />;
@@ -685,7 +717,11 @@ export default function App() {
               <RecipesDialog
                 recipes={recipes}
                 providers={providers}
-                onClose={() => setShowRecipes(false)}
+                forcedTab={recipesTab}
+                onClose={() => {
+                  setShowRecipes(false);
+                  setRecipesTab(null);
+                }}
                 onUse={(rid) => {
                   setPlainRecipe(rid);
                   setNewRecipe(rid);
@@ -698,10 +734,15 @@ export default function App() {
             )}
             {showSettings && (
               <SettingsDialog
-                onClose={() => setShowSettings(false)}
+                forcedTab={settingsTab}
+                onClose={() => {
+                  setShowSettings(false);
+                  setSettingsTab(null);
+                }}
                 onFail={fail}
                 onTour={() => {
                   setShowSettings(false);
+                  setSettingsTab(null);
                   setTourOpen(true);
                 }}
               />
@@ -958,7 +999,7 @@ export default function App() {
           </div>
         </NoteLinks>
       )}
-      <GuidedTour open={tourOpen} onClose={() => setTourOpen(false)} onNavigate={handleTourNavigate} />
+      <GuidedTour open={tourOpen} onClose={closeTour} onNavigate={handleTourNavigate} />
     </>
   );
 }
