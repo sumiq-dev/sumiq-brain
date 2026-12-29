@@ -1,11 +1,11 @@
 # Code Signing Policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+> **Status:** Pre-built connector binaries are currently **unsigned**. This policy documents our CI-only build and privacy practices in preparation for future code signing (e.g., SignPath Foundation for Windows once the project has sufficient post-launch adoption, and Apple Developer signing later).
 
-## Scope — What is Signed
+## Scope — What Will Be Signed
 
-- Only official Windows release binaries published on [GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases) are submitted for signing — specifically `sumiq-brain-connector-windows.exe`.
-- Signed binaries are built automatically from tagged release commits in the public repository `https://github.com/sumiq-dev/sumiq-brain` using GitHub-hosted runners via [`.github/workflows/connector.yml`](../.github/workflows/connector.yml).
+- Only official Windows release binaries published on [GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases) will be submitted for signing — specifically `sumiq-brain-connector-windows.exe`.
+- Release binaries are built automatically from tagged release commits in the public repository `https://github.com/sumiq-dev/sumiq-brain` using GitHub-hosted runners via [`.github/workflows/connector.yml`](../.github/workflows/connector.yml).
 - Locally compiled developer builds are never signed.
 - Bundled open-source Python runtime components retain their original upstream state and are built cleanly from source/PyPI inside the ephemeral CI runner.
 

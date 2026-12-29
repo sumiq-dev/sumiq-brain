@@ -311,8 +311,8 @@ one machine's paths. The connector instead does the file and command work where 
 [GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases/latest)) and double-click it to pair
 in your browser and register at login.
 
-> **Unsigned binaries note:** The pre-built connector binaries are currently unsigned (free Windows CI
-> signing via [SignPath Foundation](docs/CODE_SIGNING_POLICY.md) is in progress; Apple signing comes later). On first launch, Windows
+> **Unsigned binaries note:** The optional pre-built connector binaries are currently unsigned (code signing
+> is planned once the project grows — see [Code Signing Policy](docs/CODE_SIGNING_POLICY.md)). On first launch, Windows
 > SmartScreen (*More info → Run anyway*) or macOS Gatekeeper (*Right-click → Open*, or
 > `chmod +x ./sumiq-brain-connector-macos && xattr -d com.apple.quarantine ./sumiq-brain-connector-macos`)
 > may ask you to confirm. If you prefer running from source instead, use Option 2 below.
