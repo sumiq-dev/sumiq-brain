@@ -32,7 +32,7 @@ New-Item -ItemType Directory -Force data | Out-Null
 docker compose up -d
 ```
 
-*(On Windows and macOS Docker Desktop, leave `PUID=1000` and `PGID=1000` at their defaults.)*
+*(On Windows and macOS Docker Desktop, leave `PUID=1000` and `PGID=1000` at their defaults. `docker compose up -d` pulls the pre-built multi-arch `ghcr.io/sumiq-dev/sumiq-brain:latest` image for `amd64`/`arm64`; update later with `docker compose pull && docker compose up -d`, or build locally with `docker compose up -d --build`.)*
 
 This starts one container that:
 - creates the brain in `./data/vault` on first start (plain files: open it in Obsidian, back it up, move it),
@@ -146,7 +146,7 @@ override the settings for one call.
 - **What's in the image:** no npm and no pip, only the Node 24 runtime the CLIs need.
 - **CVE checks:** Trivy for the image, `pip-audit` and `npm audit` for dependencies. At the last scan there were no known high or critical vulnerabilities with an available fix; the remaining findings are Debian base packages with no fix published yet. Re-check with:
   ```bash
-  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image --severity HIGH,CRITICAL ai-brain
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image --severity HIGH,CRITICAL ghcr.io/sumiq-dev/sumiq-brain:latest
   ```
 
 ## Web UI & agent harness

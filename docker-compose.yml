@@ -1,7 +1,10 @@
 services:
   brain:
+    # Pulls the pre-built multi-arch (linux/amd64 + linux/arm64) image from GHCR by default.
+    # Run `docker compose up -d --build` to build locally from source instead.
+    image: ${BRAIN_IMAGE:-ghcr.io/sumiq-dev/sumiq-brain:latest}
+    pull_policy: missing
     build: .
-    image: ai-brain
     restart: unless-stopped
     # Starts as root only to match the host user (PUID/PGID), then drops to an unprivileged user.
     security_opt: ["no-new-privileges:true"]
