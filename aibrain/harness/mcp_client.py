@@ -16,6 +16,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from .. import __version__
+
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -133,7 +135,7 @@ class _BaseMcpClient:
         self._rpc("initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "ai-brain", "version": "0.1.0"},
+            "clientInfo": {"name": "ai-brain", "version": __version__},
         })
         self._rpc("notifications/initialized", {}, notify=True)
 
