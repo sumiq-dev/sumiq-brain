@@ -185,7 +185,11 @@ SECURITY_HEADERS = {
 
 def default_web_dir() -> Path | None:
     env = os.environ.get("BRAIN_WEB_DIR")
-    candidates = [Path(env)] if env else [Path(__file__).resolve().parents[2] / "web" / "out"]
+    candidates: list[Path] = [Path(env)] if env else []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "web" / "out")
+    candidates.append(Path(__file__).resolve().parents[2] / "web" / "out")
     return next((p for p in candidates if (p / "index.html").is_file()), None)
 
 
@@ -826,8 +830,10 @@ def harness_token() -> str | None:
 def serve(runtime: Runtime, host: str = "127.0.0.1", port: int = 8780) -> None:
     import uvicorn
 
-    token = harness_token()
-    if token is None and host not in ("127.0.0.1", "localhost", "::1"):
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    no_auth = is_loopback and os.environ.get("BRAIN_HARNESS_NO_AUTH", "").lower() in ("1", "true", "yes")
+    token = None if no_auth else harness_token()
+    if token is None and not is_loopback:
         raise SystemExit("refusing to serve the harness without a token: set BRAIN_TOKEN "
                          "(in Docker: in .env, or start with ./docker/up.sh to load it from KeePassXC)")
     web = default_web_dir()

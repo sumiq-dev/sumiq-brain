@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
-import select
 import shutil
 import signal
 import subprocess
@@ -50,13 +50,22 @@ class AccountError(ValueError):
 def _stop(proc: subprocess.Popen) -> None:
     """Stop a sign-in and any helper processes it started (the codex launcher runs a native binary)."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except OSError:
         return
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
 
 
 @dataclass
@@ -158,7 +167,7 @@ class Accounts:
                           "--insecure-storage"]}[kind]
         login.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       text=True, env={**os.environ, "BROWSER": "true", "NO_COLOR": "1"},
-                                      start_new_session=True)  # own process group: stop helpers too
+                                      start_new_session=(os.name != "nt"))  # own process group on POSIX
         threading.Thread(target=self._follow, args=(login,), daemon=True, name=f"login-{kind}").start()
         threading.Thread(target=self._expire, args=(login,), daemon=True).start()
         return login
@@ -167,7 +176,23 @@ class Accounts:
         """Read what the CLI prints: find the sign-in link (and Codex's code), then wait for it to finish."""
         proc = login.proc
         assert proc and proc.stdout
-        fd, buffer = proc.stdout.fileno(), ""
+        buffer = ""
+        chunks: queue.Queue[str | None] = queue.Queue()
+
+        def reader() -> None:
+            fd = proc.stdout.fileno()
+            try:
+                while True:
+                    raw = os.read(fd, 4096)
+                    if not raw:
+                        break
+                    chunks.put(raw.decode("utf-8", errors="replace"))
+            except OSError:
+                pass
+            finally:
+                chunks.put(None)
+
+        threading.Thread(target=reader, daemon=True).start()
 
         def flush(text: str) -> None:
             line = ANSI_RE.sub("", text).replace("\r", "").strip()
@@ -177,16 +202,16 @@ class Accounts:
 
         while True:
             # Prompts and messages don't always end with a newline: treat a pause as the end of a line.
-            ready, _, _ = select.select([fd], [], [], 0.3)
-            if not ready:
+            try:
+                data = chunks.get(timeout=0.3)
+            except queue.Empty:
                 if buffer:
                     flush(buffer)
                     buffer = ""
                 if proc.poll() is not None:
                     break
                 continue
-            data = os.read(fd, 4096).decode("utf-8", errors="replace")
-            if not data:
+            if data is None:
                 break
             buffer += data
             *lines, buffer = buffer.split("\n")

@@ -21,9 +21,22 @@ Stop losing track of what you built and what's next across **Claude Code**, **Co
 
 ## Try it in 30 seconds
 
-Runs on **Linux, macOS (Apple Silicon & Intel), and Windows** (Docker Desktop / WSL2) using the pre-built multi-arch image (`linux/amd64` + `linux/arm64`).
+Runs on **Windows, macOS (Apple Silicon & Intel), and Linux** — either as a **single all-in-one download** (no Docker required) or with **Docker**.
 
-### Option A — Single command (no `git clone` needed)
+### Option A — All-in-one app download (no Docker, no Python)
+
+Download one file from **[GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases/latest)** and double-click it:
+
+- **Windows:** `sumiq-brain-windows.exe`
+- **macOS (Apple Silicon):** `sumiq-brain-macos`
+- **macOS (Intel):** `sumiq-brain-macos-intel`
+- **Linux:** `sumiq-brain-linux`
+
+Includes **Chat + Brain + MCP server + Web UI + direct local folder access + connector mode (`sumiq-brain connect`)** in one binary. First launch initializes `~/sumiq-brain/vault/` (openable in Obsidian) and opens **http://127.0.0.1:3000** with the guided tour automatically.
+
+*(Binaries are currently unsigned — Windows SmartScreen "More info → Run anyway" or macOS Gatekeeper "Right-click → Open" / `chmod +x && xattr -d com.apple.quarantine` will ask once on first start. Prefer zero OS prompts? Use Docker below.)*
+
+### Option B — Single Docker command (no `git clone` needed)
 
 ```bash
 docker run -d --name sumiq-brain \
@@ -38,7 +51,7 @@ docker run -d --name sumiq-brain \
 
 Open **http://localhost:3000**, sign in with your `BRAIN_TOKEN`, and click **New here? Take a 1-minute guided tour →** (or open `http://localhost:3000/?tour=1`). Your plain markdown vault is in `./sumiq-data/vault/`.
 
-### Option B — Full Docker Compose stack (adds private SearXNG web search + optional Ollama)
+### Option C — Full Docker Compose stack (adds private SearXNG web search + optional Ollama)
 
 ```bash
 # Linux / macOS (or Windows Git Bash)

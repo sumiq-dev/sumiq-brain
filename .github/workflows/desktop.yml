@@ -1,0 +1,197 @@
+# Build and live-smoke-test all-in-one standalone sumiq-brain executables on Linux, macOS (Apple
+# Silicon + Intel), and Windows. Each single binary bundles the brain vault, MCP server, librarian
+# watcher, FastAPI harness, Next.js web UI, local folder access, and built-in connector mode.
+name: Desktop packages (all-in-one)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "aibrain/desktop_app.py"
+      - "tests/test_desktop_app.py"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "aibrain/desktop_app.py"
+      - "tests/test_desktop_app.py"
+      - ".github/workflows/desktop.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  web:
+    name: Build web UI bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Build static export
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+      - name: Upload web/out artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-out
+          path: web/out
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: All-in-one (${{ matrix.label }})
+    needs: [web]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux
+            name: sumiq-brain-linux
+            exe: sumiq-brain-linux
+            sep: ":"
+          - os: macos-latest
+            label: macOS (Apple Silicon)
+            name: sumiq-brain-macos
+            exe: sumiq-brain-macos
+            sep: ":"
+          - os: macos-15-intel
+            label: macOS (Intel)
+            name: sumiq-brain-macos-intel
+            exe: sumiq-brain-macos-intel
+            sep: ":"
+          - os: windows-latest
+            label: Windows
+            name: sumiq-brain-windows
+            exe: sumiq-brain-windows.exe
+            sep: ";"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download built web UI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-out
+          path: web/out
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[providers,harness,dev]" pyinstaller
+
+      - name: Run desktop & connector tests on ${{ matrix.label }}
+        run: pytest -q tests/test_desktop_app.py tests/test_connector.py
+
+      - name: Build all-in-one binary
+        shell: bash
+        env:
+          BIN_NAME: ${{ matrix.name }}
+          DATA_SEP: ${{ matrix.sep }}
+        run: |
+          pyinstaller --onefile --clean --name "${BIN_NAME}" \
+            --add-data "web/out${DATA_SEP}web/out" \
+            --add-data "aibrain/conventions.md${DATA_SEP}aibrain" \
+            --collect-submodules aibrain \
+            --collect-submodules uvicorn \
+            --collect-submodules anyio \
+            aibrain/desktop_app.py
+
+      - name: Smoke-test frozen binary (CLI, connector, MCP HTTP, and bundled Web UI)
+        shell: bash
+        env:
+          BIN_EXE: dist/${{ matrix.exe }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, tempfile, time, urllib.request
+          from pathlib import Path
+
+          exe = str(Path(os.environ["BIN_EXE"]).resolve())
+          v = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True)
+          assert "sumiq-brain v" in v.stdout, v.stdout
+          c = subprocess.run([exe, "connect", "--version"], capture_output=True, text=True, check=True)
+          assert "protocol v1" in c.stdout, c.stdout
+
+          with tempfile.TemporaryDirectory() as tmp:
+              proc = subprocess.Popen(
+                  [exe, "--data-dir", tmp, "--port", "13456", "--mcp-port", "18456", "--no-browser"],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+              )
+              try:
+                  ok = False
+                  for _ in range(60):
+                      if proc.poll() is not None:
+                          break
+                      try:
+                          h1 = json.loads(urllib.request.urlopen("http://127.0.0.1:18456/health", timeout=2).read().decode())
+                          h2 = json.loads(urllib.request.urlopen("http://127.0.0.1:13456/api/health", timeout=2).read().decode())
+                          html = urllib.request.urlopen("http://127.0.0.1:13456/", timeout=2).read().decode()
+                          if h1.get("ok") and h2.get("ok") and "sumiq-brain" in html:
+                              ok = True
+                              break
+                      except Exception:
+                          time.sleep(0.5)
+                  if not ok:
+                      proc.terminate()
+                      out, _ = proc.communicate(timeout=10)
+                      print(out, file=sys.stderr)
+                      raise SystemExit("Frozen sumiq-brain smoke test failed")
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+              assert (Path(tmp) / "vault" / "brain.yaml").is_file()
+              assert (Path(tmp) / "config" / "mcp_token.txt").is_file()
+          print("All-in-one binary smoke test passed!")
+          PY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Attach all-in-one packages to GitHub release
+    needs: [build]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          pattern: sumiq-brain-*
+          merge-multiple: true
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$TAG_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber

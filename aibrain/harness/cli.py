@@ -43,11 +43,17 @@ def workspaces_root(settings: Settings) -> Path:
 
 
 def project_roots(settings: Settings) -> list[Path]:
-    """Other folders, where the app itself runs, that projects may lie in: projects.roots in the settings.
-    (Folders on a user's machine are reached through the connector instead.)"""
+    """Other folders, where the app itself runs, that projects may lie in: projects.roots in the settings
+    plus any paths in $BRAIN_PROJECT_ROOTS (used by the standalone desktop package so local repos can be
+    picked directly without running a separate connector)."""
     conf = settings.extras.get("projects") or {}
     listed = conf.get("roots") if isinstance(conf, dict) else None
-    return [Path(str(r)) for r in listed] if isinstance(listed, list) else []
+    out = [Path(str(r)) for r in listed] if isinstance(listed, list) else []
+    env = os.environ.get("BRAIN_PROJECT_ROOTS", "")
+    for item in env.split(os.pathsep):
+        if item.strip():
+            out.append(Path(item.strip()))
+    return out
 
 
 def runtime_for(vault: Vault, settings: Settings) -> Runtime:

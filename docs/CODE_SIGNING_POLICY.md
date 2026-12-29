@@ -4,8 +4,8 @@
 
 ## Scope — What Will Be Signed
 
-- Only official Windows release binaries published on [GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases) will be submitted for signing — specifically `sumiq-brain-connector-windows.exe`.
-- Release binaries are built automatically from tagged release commits in the public repository `https://github.com/sumiq-dev/sumiq-brain` using GitHub-hosted runners via [`.github/workflows/connector.yml`](../.github/workflows/connector.yml).
+- Only official Windows release binaries published on [GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases) will be submitted for signing — specifically `sumiq-brain-windows.exe` and `sumiq-brain-connector-windows.exe`.
+- Release binaries are built automatically from tagged release commits in the public repository `https://github.com/sumiq-dev/sumiq-brain` using GitHub-hosted runners via [`.github/workflows/desktop.yml`](../.github/workflows/desktop.yml) and [`.github/workflows/connector.yml`](../.github/workflows/connector.yml).
 - Locally compiled developer builds are never signed.
 - Bundled open-source Python runtime components retain their original upstream state and are built cleanly from source/PyPI inside the ephemeral CI runner.
 

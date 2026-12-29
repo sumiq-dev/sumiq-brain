@@ -568,7 +568,7 @@ class CodexChat(ChatEngine):
             # A resumed session already has its instructions; a new one gets them with the first message.
             prompt = user_text if thread_id else f"{system}\n\n---\n\n{user_text}"
             proc = subprocess.Popen(cmd, cwd=self.workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                    stderr=subprocess.PIPE, text=True, start_new_session=(os.name != "nt"))
             threading.Thread(target=self._stop_on_cancel, args=(proc,), daemon=True).start()
             proc.stdin.write(prompt)
             proc.stdin.close()
@@ -639,8 +639,11 @@ class CodexChat(ChatEngine):
         while proc.poll() is None:
             if self.cancel.wait(0.5):
                 try:
-                    os.killpg(proc.pid, 15)  # also stops the native binary behind the launcher
-                except ProcessLookupError:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, 15)  # also stops the native binary behind the launcher
+                    else:
+                        proc.terminate()
+                except OSError:
                     pass
                 return
 
@@ -684,7 +687,7 @@ class AntigravityChat(ChatEngine):
                       "file-write or browser tools). For attached image or audio files in _attachments/, you may use "
                       f"read_file.\n\n---\n\n{body}")
             proc = subprocess.Popen(cmd, cwd=self.workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                    stderr=subprocess.PIPE, text=True, start_new_session=(os.name != "nt"))
             threading.Thread(target=self._stop_on_cancel, args=(proc,), daemon=True).start()
             proc.stdin.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
             proc.stdin.close()
@@ -793,8 +796,11 @@ class AntigravityChat(ChatEngine):
         while proc.poll() is None:
             if self.cancel.wait(0.5):
                 try:
-                    os.killpg(proc.pid, 15)
-                except ProcessLookupError:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, 15)
+                    else:
+                        proc.terminate()
+                except OSError:
                     pass
                 return
 

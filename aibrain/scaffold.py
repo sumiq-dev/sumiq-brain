@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from importlib import resources
 from pathlib import Path
 
@@ -27,6 +28,11 @@ conversations/**/original.* filter=lfs diff=lfs merge=lfs -text
 
 
 def conventions_text() -> str:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "aibrain" / "conventions.md"
+        if bundled.is_file():
+            return bundled.read_text(encoding="utf-8")
     return resources.files("aibrain").joinpath("conventions.md").read_text(encoding="utf-8")
 
 
