@@ -317,7 +317,8 @@ def create_app(runtime: Runtime, token: str | None = None, web_dir: Path | None 
 
     CONNECTOR_BINARIES = (
         ("linux", "Linux", "sumiq-brain-connector-linux"),
-        ("macos", "macOS", "sumiq-brain-connector-macos"),
+        ("macos", "macOS (Apple Silicon)", "sumiq-brain-connector-macos"),
+        ("macos-intel", "macOS (Intel)", "sumiq-brain-connector-macos-intel"),
         ("windows", "Windows", "sumiq-brain-connector-windows.exe"),
     )
 

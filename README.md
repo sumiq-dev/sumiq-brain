@@ -13,12 +13,26 @@ Project record: [sumiq.dev/output/sq-002](https://sumiq.dev/output/sq-002) · De
 
 ## Run it with Docker (5-minute quickstart)
 
+Works on **Linux, macOS (Apple Silicon & Intel), and Windows** (Docker Desktop / WSL2).
+
 ```bash
+# Linux / macOS (or Windows Git Bash)
 git clone https://github.com/sumiq-dev/sumiq-brain.git && cd sumiq-brain
-cp .env.example .env                 # set BRAIN_TOKEN (openssl rand -hex 32), PUID/PGID (id -u / id -g)
+cp .env.example .env                 # set BRAIN_TOKEN (openssl rand -hex 32); on Linux also set PUID/PGID (id -u / id -g)
 mkdir -p data                        # create it yourself so it's owned by you, not root
 docker compose up -d
 ```
+
+On **Windows (PowerShell)**:
+
+```powershell
+git clone https://github.com/sumiq-dev/sumiq-brain.git; cd sumiq-brain
+Copy-Item .env.example .env          # set BRAIN_TOKEN (any 32+ char random string, or run `openssl rand -hex 32` in Git Bash)
+New-Item -ItemType Directory -Force data | Out-Null
+docker compose up -d
+```
+
+*(On Windows and macOS Docker Desktop, leave `PUID=1000` and `PGID=1000` at their defaults.)*
 
 This starts one container that:
 - creates the brain in `./data/vault` on first start (plain files: open it in Obsidian, back it up, move it),
@@ -85,10 +99,14 @@ docker compose exec -u brain brain agy login --no-browser     # Google sign-in
 For Claude without an interactive login, put a token from `claude setup-token` in `.env` as
 `CLAUDE_CODE_OAUTH_TOKEN`. API keys go in `.env` too (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
 For local models: `docker compose --profile local up -d` starts Ollama next to the brain. If Ollama is
-already installed on the machine, use it instead, with the models you pulled and your GPU: set
-`COMPOSE_PROFILES=host-ollama` in `.env`, and the `local` provider's `base_url` in `data/config/config.yaml`
-to `http://ollama.internal:11434/v1`. Two small relays pass it on through a Unix socket, so Ollama stays
-on 127.0.0.1 and no firewall rule is needed. Its models then appear in the model menu.
+already installed on the machine, use it instead, with the models you pulled and your GPU:
+- **Linux:** set `COMPOSE_PROFILES=host-ollama` in `.env`, and set the `local` provider's `base_url` in
+  `data/config/config.yaml` to `http://ollama.internal:11434/v1`. Two small relays pass it on through a
+  Unix socket, so Ollama stays on `127.0.0.1` and no firewall rule is needed.
+- **Windows & macOS (Docker Desktop):** skip `COMPOSE_PROFILES=host-ollama` and set `base_url` directly
+  to `http://host.docker.internal:11434/v1`.
+
+Its models then appear in the model menu.
 
 Subscriptions are used only through the vendors' own unmodified CLIs, which is how Anthropic and OpenAI
 permit personal use. They are for your own use: if other people use your instance, each of them needs
@@ -286,7 +304,20 @@ repository. The projects folder is `./data/workspaces` with Docker (`/workspaces
 
 **Code on your own computer** is reached through the **connector**, a small program you run on that
 computer. The app (in Docker, or on a server) can't see your folders, and mounting them would tie it to
-one machine's paths. The connector instead does the file and command work where the files are:
+one machine's paths. The connector instead does the file and command work where the files are.
+
+**Option 1 — Standalone binary (no terminal needed):** download `sumiq-brain-connector` for **Windows**,
+**macOS (Apple Silicon or Intel)**, or **Linux** from **Projects → Computers** in the web UI (or
+[GitHub Releases](https://github.com/sumiq-dev/sumiq-brain/releases/latest)) and double-click it to pair
+in your browser and register at login.
+
+> **Unsigned binaries note:** The pre-built connector binaries are currently unsigned (free Windows CI
+> signing via SignPath Foundation is in progress; Apple signing comes later). On first launch, Windows
+> SmartScreen (*More info → Run anyway*) or macOS Gatekeeper (*Right-click → Open*, or
+> `chmod +x ./sumiq-brain-connector-macos && xattr -d com.apple.quarantine ./sumiq-brain-connector-macos`)
+> may ask you to confirm. If you prefer running from source instead, use Option 2 below.
+
+**Option 2 — Install from source (`pipx` / CLI):**
 
 ```bash
 pipx install git+https://github.com/sumiq-dev/sumiq-brain    # once; needs Python 3.11 or later

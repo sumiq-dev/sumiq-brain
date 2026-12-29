@@ -40,9 +40,13 @@ jobs:
             artifact: sumiq-brain-connector-linux
             exe: sumiq-brain-connector-linux
           - os: macos-latest
-            label: macOS
+            label: macOS (Apple Silicon)
             artifact: sumiq-brain-connector-macos
             exe: sumiq-brain-connector-macos
+          - os: macos-15-intel
+            label: macOS (Intel)
+            artifact: sumiq-brain-connector-macos-intel
+            exe: sumiq-brain-connector-macos-intel
           - os: windows-latest
             label: Windows
             artifact: sumiq-brain-connector-windows.exe

@@ -442,7 +442,7 @@ def test_one_click_browser_pairing_and_downloads(app, tmp_path, monkeypatch, cap
 
     # 2. Downloads endpoint (remote GitHub Releases default + local bundled file override + traversal blocked).
     dls = app.get("/api/connectors/downloads", headers=H).json()["items"]
-    assert {d["os"] for d in dls} == {"linux", "macos", "windows"}
+    assert {d["os"] for d in dls} == {"linux", "macos", "macos-intel", "windows"}
     assert all(not d["local"] for d in dls)
 
     dl_dir = tmp_path / "downloads"

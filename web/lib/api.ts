@@ -124,7 +124,7 @@ export type ProjectsState = {
 export type Machine = { id: string; name: string; system: string; paired: string | null; online: boolean };
 export type PairingRequest = { id: string; name: string; system: string; created: string };
 export type ConnectorDownload = {
-  os: "linux" | "macos" | "windows";
+  os: "linux" | "macos" | "macos-intel" | "windows";
   label: string;
   filename: string;
   url: string;
