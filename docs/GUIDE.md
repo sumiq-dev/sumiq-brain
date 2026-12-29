@@ -4,6 +4,40 @@ Full operational, configuration, and developer documentation for **sumiq-brain**
 
 ---
 
+## Standalone All-in-One Packages (No Docker Required)
+
+Every [GitHub Release](https://github.com/sumiq-dev/sumiq-brain/releases/latest) ships one self-contained executable per OS that bundles the vault, MCP HTTP/stdio server, librarian inbox watcher, FastAPI harness, Next.js web UI, direct local folder access, and connector mode:
+
+- **Windows:** `sumiq-brain-windows.exe`
+- **macOS (Apple Silicon):** `sumiq-brain-macos`
+- **macOS (Intel):** `sumiq-brain-macos-intel`
+- **Linux:** `sumiq-brain-linux`
+
+### First run & folder layout
+
+Double-click the file (or run it from a terminal). On first launch it initializes `~/sumiq-brain/` (override with `--data-dir` or `BRAIN_DATA_DIR`), starts MCP on `http://127.0.0.1:8765/mcp` and the Web UI on `http://127.0.0.1:3000`, and opens your browser automatically:
+
+- `~/sumiq-brain/vault/` — plain Obsidian-compatible markdown vault (git-versioned)
+- `~/sumiq-brain/config/config.yaml` — provider & agent settings
+- `~/sumiq-brain/config/mcp_token.txt` — auto-generated Bearer token for MCP HTTP clients (`0600` on POSIX)
+- `~/sumiq-brain/workspaces/` and `~/sumiq-brain/harness/` — cloned repos & chat history
+
+The local web UI on `127.0.0.1:3000` opens without a login prompt by default (pass `--require-token` to require `mcp_token.txt` in the browser too). MCP HTTP on `:8765` always requires the Bearer token.
+
+### Useful flags & built-in subcommands
+
+```bash
+sumiq-brain --port 3000 --mcp-port 8765 --data-dir ~/my-brain   # custom ports/folder
+sumiq-brain --no-browser                                         # headless start
+sumiq-brain serve ~/sumiq-brain/vault                            # stdio MCP server (Codex / local MCP clients)
+sumiq-brain connect http://<host>:3000                           # connector mode (link a second computer)
+sumiq-brain ask "..." --vault ~/sumiq-brain/vault                # any `brain` CLI subcommand works too
+```
+
+> **Unsigned binaries note:** Pre-built executables are currently unsigned (see [Code Signing Policy](CODE_SIGNING_POLICY.md)). On first start, Windows SmartScreen (*More info → Run anyway*) or macOS Gatekeeper (*Right-click → Open*, or `chmod +x ./sumiq-brain-macos && xattr -d com.apple.quarantine ./sumiq-brain-macos`) will ask once to confirm.
+
+---
+
 ## Docker Compose & KeePassXC
 
 The full Docker Compose stack starts `sumiq-brain` (MCP on `:8765`, Web UI on `127.0.0.1:3000`) alongside a private **SearXNG** instance for web search and optional **Ollama** profiles.
