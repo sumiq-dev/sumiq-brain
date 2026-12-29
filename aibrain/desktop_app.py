@@ -27,11 +27,11 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from . import __version__
-from .config import CONFIG_FILE
-from .scaffold import init_vault
-from .settings import TEMPLATE, Settings, SettingsError
-from .vault import Vault
+from aibrain import __version__
+from aibrain.config import CONFIG_FILE
+from aibrain.scaffold import init_vault
+from aibrain.settings import TEMPLATE, Settings, SettingsError
+from aibrain.vault import Vault
 
 CLI_SUBCOMMANDS = frozenset({
     "init", "serve", "serve-http", "ask", "run", "ingest", "watch", "garden",
@@ -125,10 +125,10 @@ def run_desktop(argv: list[str] | None = None) -> int:
     if args_list:
         first = args_list[0]
         if first == "connect":
-            from .connector_app import run_standalone
+            from aibrain.connector_app import run_standalone
             return run_standalone(args_list[1:])
         if first in CLI_SUBCOMMANDS:
-            from .cli import main as cli_main
+            from aibrain.cli import main as cli_main
             return cli_main(args_list)
 
     ap = argparse.ArgumentParser(
@@ -181,16 +181,16 @@ def run_desktop(argv: list[str] | None = None) -> int:
     settings = Settings.load(config_path)
 
     if not args.no_watch:
-        from .librarian import start_watcher
+        from aibrain.librarian import start_watcher
         try:
             start_watcher(vault, settings, interval=float(os.environ.get("BRAIN_WATCH_INTERVAL", "10")),
                           import_roots=[Path.home()])
         except SettingsError as e:
             print(f"note: inbox watcher paused until a model provider is configured ({e})", file=sys.stderr)
 
-    from .harness.cli import runtime_for
-    from .harness.server import serve
-    from .http_server import serve_http
+    from aibrain.harness.cli import runtime_for
+    from aibrain.harness.server import serve
+    from aibrain.http_server import serve_http
 
     runtime = runtime_for(vault, settings)
     threading.Thread(

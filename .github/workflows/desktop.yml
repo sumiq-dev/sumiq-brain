@@ -127,10 +127,11 @@ jobs:
           from pathlib import Path
 
           exe = str(Path(os.environ["BIN_EXE"]).resolve())
-          v = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True)
-          assert "sumiq-brain v" in v.stdout, v.stdout
-          c = subprocess.run([exe, "connect", "--version"], capture_output=True, text=True, check=True)
-          assert "protocol v1" in c.stdout, c.stdout
+          for args_check, expected in ((["--version"], "sumiq-brain v"), (["connect", "--version"], "protocol v1")):
+              res = subprocess.run([exe, *args_check], capture_output=True, text=True)
+              if res.returncode != 0 or expected not in res.stdout:
+                  print(f"Command {args_check} failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}", file=sys.stderr)
+                  raise SystemExit(1)
 
           with tempfile.TemporaryDirectory() as tmp:
               proc = subprocess.Popen(
