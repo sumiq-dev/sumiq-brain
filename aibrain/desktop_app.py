@@ -2,7 +2,7 @@
 
 Double-clicking the packaged binary (or running `sumiq-brain` with no arguments) starts the complete
 platform locally with zero Docker or terminal setup:
-  - Plain-markdown vault in ~/sumiq-brain/vault (auto-initialized on first run; opens in Obsidian)
+  - Plain-markdown vault in ~/sumiq-brain/vault (auto-initialized on first run; readable in any editor)
   - MCP HTTP server on http://127.0.0.1:8765/mcp (Bearer token auto-generated in config/mcp_token.txt)
   - Librarian inbox watcher (files documents dropped into vault/inbox/)
   - Chat + Brain Web UI on http://127.0.0.1:3000 (bundled static export, opens in your browser)
@@ -208,7 +208,7 @@ def run_desktop(argv: list[str] | None = None) -> int:
     print(f"sumiq-brain v{__version__}", flush=True)
     print(f"  Web UI:  {ui_base}", flush=True)
     print(f"  MCP:     {mcp_url}  (token in {token_file})", flush=True)
-    print(f"  Vault:   {vault_path}  (open this folder in Obsidian anytime)", flush=True)
+    print(f"  Vault:   {vault_path}  (plain markdown — open in any editor anytime)", flush=True)
     print("", flush=True)
     print("  Connect Claude Code:", flush=True)
     print(f'    claude mcp add --transport http sumiq-brain {mcp_url} --header "Authorization: Bearer {token}"',

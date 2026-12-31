@@ -1,6 +1,6 @@
 # Brain conventions
 
-This vault is a second brain maintained by AI agents and readable by humans in Obsidian.
+This vault is a second brain maintained by AI agents and readable by humans in any markdown editor.
 Every agent working on it follows these rules.
 
 ## Navigating

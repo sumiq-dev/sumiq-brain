@@ -377,7 +377,7 @@ def _mark_outdated(vault, args, ctx):
 
 @tool("refresh_index",
       "Regenerate a folder index's Children list from its children's summaries. Use all=true to refresh "
-      "every index in the vault (e.g. after a human edited files in Obsidian).",
+      "every index in the vault (e.g. after a human edited files directly on disk).",
       {"path": {**STR, "description": "Folder path (default '.')"},
        "all": {"type": "boolean"}},
       writes=True, message=lambda a: "refresh all indexes" if a.get("all") else f"refresh index {a.get('path') or '.'}")

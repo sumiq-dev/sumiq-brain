@@ -4,7 +4,7 @@ Status: draft · 2026-11-01
 
 ## 1. Vision
 
-AI Brain is a second brain that AI agents build and maintain themselves. You hand it documents. Agents read them, write notes, link them, and keep a tree of index notes up to date. Later, any agent can find what it needs by walking that tree, the way a person browses a well-kept Obsidian vault. It does not load the whole brain, and it does not rely on vector search.
+AI Brain is a second brain that AI agents build and maintain themselves. You hand it documents. Agents read them, write notes, link them, and keep a tree of index notes up to date. Later, any agent can find what it needs by walking that tree, the way a person browses a well-kept folder of linked notes. It does not load the whole brain, and it does not rely on vector search.
 
 The brain can grow to 100+ GB of sources while an agent only ever holds a few thousand tokens of it in context.
 
@@ -14,7 +14,7 @@ The brain can grow to 100+ GB of sources while an agent only ever holds a few th
 - Agents find information by navigating indexes and links. Search is only a fallback.
 - The brain is **portable**: one folder, plain files, usable without this software.
 - Agents and LLM providers can be swapped (Claude API, local models).
-- A human can read and edit everything in Obsidian.
+- A human can read and edit everything in any markdown or text editor.
 
 ### Non-goals (for now)
 
@@ -27,7 +27,7 @@ The brain can grow to 100+ GB of sources while an agent only ever holds a few th
 
 1. **The vault is the source of truth.** Everything the brain knows is in markdown and source files inside one folder.
 2. **Portable by construction.** You can copy, zip, sync or git-clone the folder to another machine, and it works. No external database. No absolute paths. Anything derived (caches, search indexes) lives in `.brain/cache/` and can be rebuilt from the files.
-3. **Readable without the platform.** Opened in Obsidian or a text editor, the vault makes full sense on its own.
+3. **Readable without the platform.** Opened in any markdown or text editor, the vault makes full sense on its own.
 4. **Summaries all the way up.** Each level of the tree holds one-line summaries of the level below. Navigation costs O(depth), not O(size).
 5. **Agents write, humans can override.** A human edit always wins. Agents never delete human-written content without a review step.
 6. **Everything is versioned.** Every agent change is a git commit inside the vault, so it can be audited and undone.
@@ -40,8 +40,8 @@ The brain can grow to 100+ GB of sources while an agent only ever holds a few th
 | **Vault** | The brain folder. Portable unit. |
 | **Source** | An original file (PDF, docx, md, image, audio, code) plus its extracted text and metadata. Never modified. |
 | **Note** | A markdown file written by an agent or human: summary, key facts, decisions, links. Notes are about something: a source, project, person, topic or event. |
-| **Index note** | A note that lists its children with one-line summaries. Every folder has one (`index.md`). Equivalent to an Obsidian "Map of Content". |
-| **Link** | An Obsidian wikilink `[[note-name]]` between notes. Typed links go in frontmatter. |
+| **Index note** | A note that lists its children with one-line summaries. Every folder has one (`index.md`). |
+| **Link** | A markdown wikilink `[[note-name]]` between notes. Typed links go in frontmatter. |
 | **Root index** | `index.md` at the vault root. Where every navigation starts. |
 
 ### Why navigation scales
@@ -91,7 +91,7 @@ my-brain/                        ← the portable unit
 Rules:
 
 - **Top-level folders are fixed**: `projects/`, `areas/`, `topics/`, `people/`, `journal/`, `sources/`, `conversations/`, `inbox/`. They're defined in `brain.yaml`, and agents can't create, rename or remove top-level folders. Agents organize freely *inside* them. If the structure doesn't work in practice, a human changes `brain.yaml` and the gardener migrates.
-- **Filenames are unique across the vault** (kebab-case slugs). Obsidian wikilinks resolve by name, so links survive moving files between folders.
+- **Filenames are unique across the vault** (kebab-case slugs). Wikilinks resolve by name, so links survive moving files between folders.
 - **Each folder has exactly one `index.md`.**
 - **Sources are folders**, so the original, extracted text and metadata travel together. The folder note is named after the folder (`<slug>.md`), so `[[slug]]` links resolve. `index`, `original`, `extracted` and `transcript` are reserved names and are never notes.
 - **Large binaries**: the vault's git repo tracks `sources/**/original.*` with **git-LFS**, so history stays small while the vault stays complete and portable. Markdown (notes, indexes, `extracted.md`, transcripts) stays in plain git. This applies only to vaults, not to the AI Brain code repository.
@@ -375,11 +375,11 @@ Agent roles so far: `navigator` (read-only tools, answers questions), `worker` (
 ## 11. Deployment
 
 - **One Docker image, any host** (x86_64 or arm64): `docker compose up -d`. The image contains the brain service, git/git-LFS and, optionally (`WITH_CLIS`), the Claude Code and Codex CLIs. An optional `local` profile adds Ollama.
-- **Three mounted folders hold all state:** `data/vault` (the brain), `data/config` (platform settings) and `data/home` (CLI sign-ins). Moving the brain means moving `data/`. The container runs as an unprivileged user that matches the host user (`PUID`/`PGID`), so the files stay editable on the host and in Obsidian.
+- **Three mounted folders hold all state:** `data/vault` (the brain), `data/config` (platform settings) and `data/home` (CLI sign-ins). Moving the brain means moving `data/`. The container runs as an unprivileged user that matches the host user (`PUID`/`PGID`), so the files stay editable directly on the host.
 - **Remote access:** MCP over HTTP (Streamable HTTP transport) at `/mcp`, protected by a bearer token (`BRAIN_TOKEN`). Each client session is attributed separately in the vault's history. Put it behind HTTPS before exposing it to the internet. Local clients can still use stdio (`brain serve`).
 - **Heavy work:** bulk extraction (OCR, transcription) and local models need real CPU/GPU, so for those, host the container on a capable machine.
 - **Web UI:** a Next.js static export, built in the image and served by the harness (no Node server at runtime), at `127.0.0.1:3000` on the host. Node.js 24 is copied in only for the CLIs, and npm and pip are removed from the runtime image. The container drops all capabilities except those needed to align UID/GID at start, and sets `no-new-privileges`.
-- **Readers elsewhere:** the vault can be synced to other devices (Syncthing, git, Obsidian Sync) for reading in Obsidian. Only one brain service should write to a vault at a time.
+- **Readers elsewhere:** the vault can be synced to other devices (Syncthing, git, cloud folder sync) for reading in any markdown editor. Only one brain service should write to a vault at a time.
 
 ## 12. Harness
 

@@ -66,7 +66,7 @@ def render(doc: Document) -> str:
     """Render frontmatter + body back into file text."""
     ordered = {k: doc.meta[k] for k in KEY_ORDER if k in doc.meta}
     ordered.update({k: v for k, v in doc.meta.items() if k not in ordered})
-    for k, v in ordered.items():  # write dates unquoted, the way Obsidian shows them
+    for k, v in ordered.items():  # write dates unquoted as plain ISO dates
         if isinstance(v, str) and DATE_RE.match(v):
             ordered[k] = dt.date.fromisoformat(v)
     fm = yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=1000).strip()

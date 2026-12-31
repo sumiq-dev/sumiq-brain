@@ -202,7 +202,7 @@ class Vault:
             self._scanned_at = time.monotonic()
 
     def _fresh(self, force: bool = False) -> None:
-        """Pick up external edits (e.g. a human in Obsidian) by rescanning now and then."""
+        """Pick up external edits (e.g. a human editing files directly) by rescanning now and then."""
         if self._tx is None and (force or time.monotonic() - self._scanned_at > RESCAN_SECONDS):
             self.scan()
 

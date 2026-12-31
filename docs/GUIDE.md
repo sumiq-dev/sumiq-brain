@@ -1,6 +1,6 @@
 # sumiq-brain — Complete Guide & Reference
 
-Full operational, configuration, and developer documentation for **sumiq-brain**. For the quick overview and 30-second quickstart, see [README.md](../README.md). For architecture and design principles, see [docs/DESIGN.md](DESIGN.md).
+Full operational, configuration, and developer documentation for **sumiq-brain**. For the quick overview and 30-second quickstart, see [README.md](../README.md). For screenshot-by-screenshot installation on Windows, macOS, Linux, and Docker, see [docs/SETUP.md](SETUP.md). For architecture and design principles, see [docs/DESIGN.md](DESIGN.md).
 
 ---
 
@@ -17,7 +17,7 @@ Every [GitHub Release](https://github.com/sumiq-dev/sumiq-brain/releases/latest)
 
 Double-click the file (or run it from a terminal). On first launch it initializes `~/sumiq-brain/` (override with `--data-dir` or `BRAIN_DATA_DIR`), starts MCP on `http://127.0.0.1:8765/mcp` and the Web UI on `http://127.0.0.1:3000`, and opens your browser automatically:
 
-- `~/sumiq-brain/vault/` — plain Obsidian-compatible markdown vault (git-versioned)
+- `~/sumiq-brain/vault/` — plain markdown vault (git-versioned)
 - `~/sumiq-brain/config/config.yaml` — provider & agent settings
 - `~/sumiq-brain/config/mcp_token.txt` — auto-generated Bearer token for MCP HTTP clients (`0600` on POSIX)
 - `~/sumiq-brain/workspaces/` and `~/sumiq-brain/harness/` — cloned repos & chat history
@@ -220,7 +220,7 @@ brain run "File everything in the inbox" --vault ~/my-brain
 brain chat "What's next on my project?"            # interactive CLI chat
 brain harness                                      # HTTP API + web UI (127.0.0.1:8780)
 brain check ~/my-brain                             # broken links, stale indexes
-brain refresh ~/my-brain                           # regenerate indexes after editing in Obsidian
+brain refresh ~/my-brain                           # regenerate indexes after editing files directly on disk
 brain garden --vault ~/my-brain --dry-run          # preview gardener fixes (--merge enables merges)
 brain misses --vault ~/my-brain                    # fallback search misses
 brain questions --vault ~/my-brain                 # navigation benchmark

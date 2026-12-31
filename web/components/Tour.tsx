@@ -26,7 +26,7 @@ export const TOUR_STEPS: TourStep[] = [
     view: "chat",
     kicker: "Welcome",
     title: "Your portable second brain & MCP hub",
-    body: "Everything lives as plain markdown notes inside one folder — readable in Obsidian, versioned in git, and maintained by AI agents. Let's walk through the key controls in about a minute.",
+    body: "Everything lives as plain markdown notes inside one folder — readable in any editor, versioned in git, and maintained by AI agents. Let's walk through the key controls in about a minute.",
     tip: "Use Next / Back, arrow keys, or press Esc anytime to exit.",
   },
   {

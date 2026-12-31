@@ -2,9 +2,9 @@
 
 **One plain-markdown second brain shared by all your AI agents — no vector DB.**
 
-Stop losing track of what you built and what's next across **Claude Code**, **Codex**, **Antigravity**, and local models. `sumiq-brain` keeps one Obsidian-compatible folder of linked markdown notes and folder indexes that agents update and navigate over MCP — or through its built-in web UI.
+Stop losing track of what you built and what's next across **Claude Code**, **Codex**, **Antigravity**, and local models. `sumiq-brain` keeps one portable folder of plain linked markdown notes and folder indexes that agents update and navigate over MCP — or through its built-in web UI.
 
-[Quickstart (30s)](#try-it-in-30-seconds) · [Connect Claude / Codex / Antigravity](#connect-your-agents-in-10-seconds) · [Full Guide](docs/GUIDE.md) · [Design](docs/DESIGN.md) · [Build Record (sumiq.dev)](https://sumiq.dev/output/sq-002) · **GPL-3.0**
+[Quickstart (30s)](#try-it-in-30-seconds) · [Visual Setup Guide](docs/SETUP.md) · [Connect Agents](#connect-your-agents-in-10-seconds) · [Full Guide](docs/GUIDE.md) · [Design](docs/DESIGN.md) · [Build Record (sumiq.dev)](https://sumiq.dev/output/sq-002) · **GPL-3.0**
 
 ![sumiq-brain Chat with clickable side-by-side notes](docs/images/chat-and-notes.png)
 
@@ -12,7 +12,7 @@ Stop losing track of what you built and what's next across **Claude Code**, **Co
 
 ## Why plain markdown + folder indexes (instead of a vector DB)?
 
-- **You actually own your memory:** One folder of plain `.md` files — open it in Obsidian, edit it in any editor, back it up, or move machines by copying one folder.
+- **You actually own your memory:** One folder of plain `.md` files — edit it in any editor, back it up, or move machines by copying one folder.
 - **Small context at any scale:** Agents navigate folder indexes with one-line summaries (`read_index` → `read_note` → `follow_links`), so context stays tiny even as your vault grows. SQLite FTS5 search is only a fallback, and every fallback logs a *miss* so the Gardener fixes the folder structure.
 - **Reviewable & undoable:** Every agent edit is an atomic git commit with per-note diffs and one-click **Undo**. A human edit always wins.
 - **Zero lock-in, zero telemetry:** Self-hosted in one container. Works with your existing **Claude**, **ChatGPT/Codex**, and **Google Antigravity** subscriptions, API keys, or local **Ollama** models — plus `local_only_paths` to keep finance/health strictly off cloud models.
@@ -21,7 +21,7 @@ Stop losing track of what you built and what's next across **Claude Code**, **Co
 
 ## Try it in 30 seconds
 
-Runs on **Windows, macOS (Apple Silicon & Intel), and Linux** — either as a **single all-in-one download** (no Docker required) or with **Docker**.
+Runs on **Windows, macOS (Apple Silicon & Intel), and Linux** — either as a **single all-in-one download** (no Docker required) or with **Docker**. Need step-by-step screenshots for every OS and Docker? See **[docs/SETUP.md](docs/SETUP.md)** (or the **[sumiq.dev Setup walkthrough](https://sumiq.dev/output/sq-002#setup)**).
 
 ### Option A — All-in-one app download (no Docker, no Python)
 
@@ -32,7 +32,7 @@ Download one file from **[GitHub Releases](https://github.com/sumiq-dev/sumiq-br
 - **macOS (Intel):** `sumiq-brain-macos-intel`
 - **Linux:** `sumiq-brain-linux`
 
-Includes **Chat + Brain + MCP server + Web UI + direct local folder access + connector mode (`sumiq-brain connect`)** in one binary. First launch initializes `~/sumiq-brain/vault/` (openable in Obsidian) and opens **http://127.0.0.1:3000** with the guided tour automatically.
+Includes **Chat + Brain + MCP server + Web UI + direct local folder access + connector mode (`sumiq-brain connect`)** in one binary. First launch initializes `~/sumiq-brain/vault/` (plain markdown files) and opens **http://127.0.0.1:3000** with the guided tour automatically.
 
 *(Binaries are currently unsigned — Windows SmartScreen "More info → Run anyway" or macOS Gatekeeper "Right-click → Open" / `chmod +x && xattr -d com.apple.quarantine` will ask once on first start. Prefer zero OS prompts? Use Docker below.)*
 
@@ -50,6 +50,8 @@ docker run -d --name sumiq-brain \
 ```
 
 Open **http://localhost:3000**, sign in with your `BRAIN_TOKEN`, and click **New here? Take a 1-minute guided tour →** (or open `http://localhost:3000/?tour=1`). Your plain markdown vault is in `./sumiq-data/vault/`.
+
+> **What is `BRAIN_TOKEN`?** Just a private password **you choose yourself** (e.g. `openssl rand -hex 32`) — no account or API key from sumiq. In Docker it protects both the Web UI login and the MCP endpoint; in the standalone app it's auto-generated for you in `~/sumiq-brain/config/mcp_token.txt`.
 
 ### Option C — Full Docker Compose stack (adds private SearXNG web search + optional Ollama)
 
