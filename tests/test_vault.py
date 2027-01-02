@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from aibrain.vault import Vault, VaultError
@@ -49,7 +51,7 @@ def test_write_note_and_index(vault, run, project):
     assert doc.body.startswith("# Gacha rates")
     index = vault.read_text("projects/kings-raid/index.md")
     assert "- [[gacha-rates]] — Pull rates and pity at 90." in index
-    assert "created: 2026" in vault.read_text("projects/kings-raid/gacha-rates.md")  # unquoted date
+    assert f"created: {date.today().isoformat()}" in vault.read_text("projects/kings-raid/gacha-rates.md")  # unquoted date
 
 
 def test_rewrite_keeps_id_and_created(vault, run, project):

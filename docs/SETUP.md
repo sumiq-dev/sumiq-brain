@@ -1,8 +1,8 @@
-# sumiq-brain — Step-by-Step Visual Setup Guide (v0.3.0)
+# sumiq-brain — Step-by-Step Visual Setup Guide (v0.3.1 / Mark 1)
 
 Get **sumiq-brain** running in under 2 minutes on **Windows**, **macOS (Apple Silicon & Intel)**, **Linux**, or **Docker (self-hosted)** — then connect **Claude Code**, **Codex**, and **Google Antigravity** to the same live plain-markdown vault.
 
-> **Prefer watching?** The 40-second setup walkthrough video is on the **[sumiq.dev/output/sq-002 Setup tab](https://sumiq.dev/output/sq-002#setup)**.
+> **Prefer watching?** The 52-second setup walkthrough video is on the **[sumiq.dev/output/sq-002 Setup tab](https://sumiq.dev/output/sq-002#setup)**.
 
 ---
 
@@ -28,7 +28,7 @@ For the standalone all-in-one app, open **[GitHub Releases (`latest`)](https://g
 - **macOS (Intel):** `sumiq-brain-macos-intel`
 - **Linux (`x86_64`):** `sumiq-brain-linux`
 
-![GitHub Releases v0.3.0 showing all standalone OS packages](images/setup/setup-01-github-releases.png)
+![GitHub Releases showing all standalone OS packages](images/setup/setup-01-github-releases.png)
 
 *(If you're using Docker, skip downloading binaries and jump straight to [Option B — Self-Hosting with Docker](#option-b--self-hosting-with-docker).)*
 

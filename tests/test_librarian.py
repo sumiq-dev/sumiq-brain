@@ -214,7 +214,7 @@ def test_prompt_inlines_short_documents_and_includes_map(vault, librarian, monke
     librarian.run_once()
     assert "<document>\n# Short\n\nHard pity at 90." in prompts[0]
     assert "  - projects/kr/ — Gacha RPG." in prompts[0]
-    assert "sources/2026" not in prompts[0]  # dated source folders are noise in the map
+    assert f"sources/{__import__('datetime').date.today().year}" not in prompts[0]  # dated source folders are noise in the map
 
     monkeypatch.setattr(lib, "INLINE_CHARS", 10)
     drop(vault, "long.md", "# Long\n\n" + "words " * 50)

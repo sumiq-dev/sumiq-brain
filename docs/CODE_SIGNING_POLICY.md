@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-> **Status:** Pre-built connector binaries are currently **unsigned**. This policy documents our CI-only build and privacy practices in preparation for future code signing (e.g., SignPath Foundation for Windows once the project has sufficient post-launch adoption, and Apple Developer signing later).
+> **Status:** Pre-built desktop and connector binaries are currently **unsigned**. This policy documents our CI-only build and privacy practices in preparation for future code signing (e.g., SignPath Foundation for Windows once the project has sufficient post-launch adoption, and Apple Developer signing later).
 
 ## Scope — What Will Be Signed
 
@@ -20,4 +20,4 @@ All accounts with write access to the repository or signing approval permissions
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-Specifically, `sumiq-brain-connector-windows.exe` includes no telemetry, analytics, or background update checks. It only connects to the user's own configured `sumiq-brain` instance (`http://localhost:3000` by default, or the URL explicitly provided via `--url`, `BRAIN_URL`, or `connector-url.txt`) after the user explicitly pairs and approves the computer in their browser.
+Specifically, `sumiq-brain-windows.exe` and `sumiq-brain-connector-windows.exe` include no telemetry, analytics, or background update checks. `sumiq-brain-windows.exe` runs locally (`127.0.0.1` by default) and only contacts external LLM/MCP endpoints that the user explicitly configures. `sumiq-brain-connector-windows.exe` only connects to the user's own configured `sumiq-brain` instance (`http://localhost:3000` by default, or the URL explicitly provided via `--url`, `BRAIN_URL`, or `connector-url.txt`) after the user explicitly pairs and approves the computer in their browser.
